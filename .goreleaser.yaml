@@ -1,0 +1,75 @@
+version: 2
+project_name: projstat
+
+before:
+  hooks:
+    - go mod verify
+    - go test ./...
+
+builds:
+  - id: projstat
+    main: .
+    binary: projstat
+    env:
+      - CGO_ENABLED=0
+    flags:
+      - -trimpath
+    ldflags:
+      - -s -w
+      - -X main.version={{ .Version }}
+      - -X main.commit={{ .Commit }}
+      - -X main.date={{ .CommitDate }}
+    mod_timestamp: "{{ .CommitTimestamp }}"
+    goos: [linux, windows, darwin]
+    goarch: [amd64, arm64]
+    ignore:
+      - goos: darwin
+        goarch: amd64
+
+archives:
+  - id: default
+    formats: [tar.gz]
+    name_template: "{{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
+    format_overrides:
+      - goos: windows
+        formats: [zip]
+    files:
+      - README.md
+      - README.en.md
+      - LICENSE
+      - projects.example.toml
+
+checksum:
+  name_template: "checksums.txt"
+  algorithm: sha256
+
+snapshot:
+  version_template: "{{ incpatch .Version }}-next"
+
+changelog:
+  use: github
+  sort: asc
+  filters:
+    exclude:
+      - "^docs:"
+      - "^test:"
+      - "^chore:"
+      - "Merge pull request"
+
+release:
+  github:
+    owner: 4ltena
+    name: projstat
+  draft: false
+  prerelease: auto
+  mode: replace
+  footer: |
+    ### 検証 / Verify downloads
+    ```
+    shasum -a 256 -c checksums.txt
+    gh attestation verify <file> --repo 4ltena/projstat
+    ```
+    ### macOS（未署名 / unsigned）
+    ```
+    xattr -d com.apple.quarantine projstat
+    ```

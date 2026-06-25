@@ -1,0 +1,16 @@
+.cache/
+.DS_Store
+/projstat
+/projstat.exe
+
+# 生成物・ローカル設定
+/projects.toml
+/projects.example.toml.local
+
+# superpowers の内部開発成果物（他プロジェクト名・ローカルパスを含むため非公開）
+/docs/superpowers/
+/.superpowers/
+HANDOFF.md
+
+# GoReleaser build output
+/dist/

@@ -1,0 +1,40 @@
+# projstat 設定ファイルの例。
+#
+# 初回起動時、ルート直下に projects.toml が無ければ projstat がディレクトリを
+# スキャンして自動生成する。生成後は手編集してよい（projstat は既存ファイルを
+# 上書きしない）。このファイルはその雛形。
+#
+# 使い方:
+#   cp projects.example.toml ../projects.toml   # ルート直下に置く
+# あるいは projstat を一度起動して自動生成させ、そこから編集する。
+
+[settings]
+# ダッシュボードを配信するローカルポート（既定 7777、127.0.0.1 のみ）。
+port = 7777
+
+# 任意: 各プロジェクトの抜粋を渡して一言要約を作る外部コマンド。
+# {file} が抜粋を書き出した一時ファイルのパスに置換される。空なら要約は無効。
+# 結果は projstat/.cache/summaries.json にキャッシュされる。
+# 例: summary_cmd = "llm -m gpt-4o-mini < {file}"
+summary_cmd = ""
+
+# プロジェクトは [[project]] テーブル配列で列挙する。
+# path     … ルートからの相対パス（必須）。
+# name     … カード表示名（省略時は path の末尾）。
+# category … 任意のグルーピング見出し。
+# stage_override … 自動判定を上書きする場合のみ: "planning" / "coding" / "done"。
+
+[[project]]
+path = "my-cli-tool"
+name = "My CLI Tool"
+
+[[project]]
+path = "experiments/scratch-app"
+name = "Scratch App"
+category = "experiments"
+
+[[project]]
+path = "legacy/old-service"
+name = "Old Service"
+category = "legacy"
+stage_override = "done"

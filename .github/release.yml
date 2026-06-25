@@ -1,0 +1,12 @@
+changelog:
+  categories:
+    - title: "Features / 機能"
+      labels: [enhancement, feature]
+    - title: "Fixes / 修正"
+      labels: [bug, fix]
+    - title: "Docs / ドキュメント"
+      labels: [documentation]
+    - title: "Other / その他"
+      labels: ["*"]
+  exclude:
+    labels: [skip-changelog]

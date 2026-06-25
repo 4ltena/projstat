@@ -1,0 +1,26 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>projstat — プロジェクト進捗</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header>
+    <h1>projstat</h1>
+    <div class="controls">
+      <input id="filter" type="text" placeholder="名前・カテゴリで絞り込み">
+      <label><input id="lowconf" type="checkbox"> 確信度「低」も表示</label>
+      <button id="rescan">再スキャン</button>
+    </div>
+  </header>
+  <main id="board">
+    <section class="col" data-stage="planning"><h2>企画中</h2><div class="cards"></div></section>
+    <section class="col" data-stage="coding"><h2>コーディング中</h2><div class="cards"></div></section>
+    <section class="col" data-stage="done"><h2>完成済</h2><div class="cards"></div></section>
+  </main>
+  <footer id="meta" class="ver"></footer>
+  <script src="app.js"></script>
+</body>
+</html>

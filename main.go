@@ -1,0 +1,120 @@
+// Command projstat scans the projects directory, classifies each project's
+// stage, and serves a local kanban dashboard.
+package main
+
+import (
+	"flag"
+	"fmt"
+	"log"
+	"net"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"time"
+
+	"github.com/4ltena/projstat/internal/config"
+	"github.com/4ltena/projstat/internal/server"
+	"github.com/4ltena/projstat/web"
+)
+
+func main() {
+	var (
+		showVersion bool
+		rootFlag    string
+		noBrowser   bool
+	)
+	flag.BoolVar(&showVersion, "version", false, "print version and exit")
+	flag.BoolVar(&showVersion, "v", false, "print version and exit (shorthand)")
+	flag.StringVar(&rootFlag, "root", "", "projects root directory to scan (overrides PROJSTAT_ROOT)")
+	flag.BoolVar(&noBrowser, "no-browser", false, "do not open the dashboard in a browser")
+	flag.Parse()
+
+	if showVersion {
+		fmt.Println(versionString())
+		return
+	}
+
+	root := mustResolveRoot(rootFlag)
+	tomlPath := filepath.Join(root, "projects.toml")
+	cfg, err := config.Load(tomlPath, root) // generates on first run
+	if err != nil {
+		log.Fatalf("config: %v", err)
+	}
+
+	addr := fmt.Sprintf("127.0.0.1:%d", cfg.Settings.Port)
+	ln, err := net.Listen("tcp", addr)
+	if err != nil {
+		log.Fatalf("projstat: cannot listen on %s: %v\n"+
+			"(is another projstat already running, or is port %d in use?)",
+			addr, err, cfg.Settings.Port)
+	}
+
+	meta := server.Meta{Version: version, Commit: commit, Date: date}
+	srv := server.New(root, web.Static, cfg, meta)
+	url := "http://" + addr
+
+	if shouldOpenBrowser(noBrowser, os.Getenv("CI"), stdoutIsTTY()) {
+		go func() {
+			time.Sleep(300 * time.Millisecond)
+			openBrowser(url)
+		}()
+	}
+	fmt.Printf("projstat: %d projects configured. serving %s\n", len(cfg.Projects), url)
+
+	httpSrv := &http.Server{Handler: srv.Handler(), ReadHeaderTimeout: 10 * time.Second}
+	log.Fatal(httpSrv.Serve(ln))
+}
+
+// mustResolveRoot applies precedence -root > PROJSTAT_ROOT > build-layout
+// heuristic, and refuses to auto-scan the home directory when the root was not
+// set explicitly (avoids generating projects.toml across $HOME for a downloaded
+// or `go install`ed binary).
+func mustResolveRoot(flagRoot string) string {
+	exeDir := ""
+	if exe, err := os.Executable(); err == nil {
+		exeDir = filepath.Dir(exe)
+	}
+	cwd, _ := os.Getwd()
+	root, explicit := resolveRootChoice(flagRoot, os.Getenv("PROJSTAT_ROOT"), exeDir, cwd)
+	if !explicit {
+		if home, err := os.UserHomeDir(); err == nil && home != "" &&
+			filepath.Clean(root) == filepath.Clean(home) {
+			log.Fatalf("projstat: refusing to auto-scan your home directory (%s).\n"+
+				"Pass -root <projects-dir> or set PROJSTAT_ROOT to the directory that holds your projects.", home)
+		}
+	}
+	return root
+}
+
+// shouldOpenBrowser reports whether to auto-open the dashboard: not when
+// -no-browser is set, not under CI, and only when stdout is an interactive TTY.
+func shouldOpenBrowser(noBrowser bool, ciEnv string, isTTY bool) bool {
+	if noBrowser || ciEnv != "" {
+		return false
+	}
+	return isTTY
+}
+
+func stdoutIsTTY() bool {
+	fi, err := os.Stdout.Stat()
+	if err != nil {
+		return false
+	}
+	return fi.Mode()&os.ModeCharDevice != 0
+}
+
+func openBrowser(url string) {
+	var cmd string
+	var args []string
+	switch runtime.GOOS {
+	case "darwin":
+		cmd, args = "open", []string{url}
+	case "windows":
+		cmd, args = "rundll32", []string{"url.dll,FileProtocolHandler", url}
+	default:
+		cmd, args = "xdg-open", []string{url}
+	}
+	_ = exec.Command(cmd, args...).Start()
+}

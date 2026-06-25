@@ -1,0 +1,39 @@
+name: Bug report
+description: Report a problem with projstat
+labels: [bug]
+body:
+  - type: input
+    id: version
+    attributes:
+      label: projstat version (`projstat -version`)
+    validations:
+      required: true
+  - type: dropdown
+    id: os
+    attributes:
+      label: OS / arch
+      options:
+        - windows/amd64
+        - windows/arm64
+        - macOS/arm64
+        - linux/amd64
+        - linux/arm64
+        - other
+    validations:
+      required: true
+  - type: input
+    id: root
+    attributes:
+      label: How is the root set? (-root / PROJSTAT_ROOT / build-layout)
+  - type: textarea
+    id: repro
+    attributes:
+      label: Steps to reproduce / expected vs actual
+    validations:
+      required: true
+  - type: checkboxes
+    id: git
+    attributes:
+      label: Environment
+      options:
+        - label: "`git` is installed and on PATH"

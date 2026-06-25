@@ -1,0 +1,42 @@
+name: ci
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+          check-latest: true
+      - run: go vet ./...
+      - run: go test ./...
+      - uses: goreleaser/goreleaser-action@v7
+        with:
+          distribution: goreleaser
+          version: "~> v2"
+          args: check
+      - uses: goreleaser/goreleaser-action@v7
+        with:
+          distribution: goreleaser
+          version: "~> v2"
+          args: release --snapshot --clean
+      - name: Verify the linux/amd64 static binary across distros
+        run: |
+          set -euo pipefail
+          tar -xzf dist/projstat_*_linux_amd64.tar.gz -C /tmp
+          for img in ubuntu:24.04 almalinux:9 archlinux:latest alpine:3; do
+            echo "== $img =="
+            docker run --rm -v /tmp:/w -w /w "$img" \
+              sh -c './projstat --version && echo "OK on '"$img"'"'
+          done
