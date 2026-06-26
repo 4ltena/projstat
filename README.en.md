@@ -49,7 +49,7 @@ Download the archive for your OS/architecture from [Releases](https://github.com
 |---|---|---|
 | Windows | x64 | `projstat_<ver>_windows_amd64.zip` |
 | Windows | ARM64 | `projstat_<ver>_windows_arm64.zip` |
-| macOS | Apple Silicon | `projstat_<ver>_darwin_arm64.tar.gz` |
+| macOS | Apple Silicon | `projstat_<ver>_macos_arm64.tar.gz` |
 | Linux | x64 | `projstat_<ver>_linux_amd64.tar.gz` |
 | Linux | ARM64 | `projstat_<ver>_linux_arm64.tar.gz` |
 
