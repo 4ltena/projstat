@@ -197,7 +197,7 @@ Unix では POSIX シェル互換の書き方にすること。Windows では `c
 - **ローカル専用**: `127.0.0.1` のみで待ち受け、外部送信・テレメトリは一切ない。
 - **`summary_cmd` は信頼前提**: 設定したコマンドはシェル（Unix: `sh -c` / Windows: `cmd /C`）で実行される。
   `projects.toml` は信頼できる内容のみにすること。
-- 脆弱性の報告は [`SECURITY.md`](SECURITY.md) を参照。
+- 脆弱性を見つけた場合は [GitHub Issues](https://github.com/4ltena/projstat/issues) で報告してください。
 
 ## トラブルシューティング
 
@@ -233,7 +233,7 @@ go vet ./...         # 静的解析
 
 ## コントリビュート
 
-バグ報告・プルリクエストは歓迎します。大きな変更については、まず Issue で議論してください。詳細は [`CONTRIBUTING.md`](CONTRIBUTING.md) を参照。
+バグ報告・プルリクエストは歓迎します。大きな変更については、まず [Issue](https://github.com/4ltena/projstat/issues) で議論してください。
 
 ## ライセンス
 

@@ -196,7 +196,7 @@ Each card displays a confidence level that reflects how certain the stage estima
 - **Local only**: listens on `127.0.0.1` exclusively; no outbound requests, no telemetry.
 - **`summary_cmd` is trusted**: the configured command is executed via the platform shell
   (Unix: `sh -c` / Windows: `cmd /C`). Keep `projects.toml` to trusted content only.
-- To report a vulnerability, see [SECURITY.md](SECURITY.md).
+- To report a vulnerability, please open a [GitHub issue](https://github.com/4ltena/projstat/issues).
 
 ## Troubleshooting
 
@@ -233,8 +233,7 @@ Key packages:
 
 ## Contributing
 
-Bug reports and pull requests are welcome. Please open an issue first to discuss major changes.
-See [CONTRIBUTING.md](CONTRIBUTING.md) for details.
+Bug reports and pull requests are welcome. Please open an [issue](https://github.com/4ltena/projstat/issues) first to discuss major changes.
 
 ## License
 
