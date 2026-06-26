@@ -4,10 +4,10 @@
 
 [![release](https://img.shields.io/github/v/release/4ltena/projstat?sort=semver)](https://github.com/4ltena/projstat/releases)
 [![license](https://img.shields.io/github/license/4ltena/projstat)](LICENSE)
-[![go](https://img.shields.io/github/go-mod/go-version/4ltena/projstat)](go.mod)
+![platforms](https://img.shields.io/badge/platform-windows%20%7C%20macOS%20%7C%20linux-blue)
+[![Go](https://img.shields.io/github/go-mod/go-version/4ltena/projstat?logo=go&logoColor=white)](go.mod)
 [![CI](https://github.com/4ltena/projstat/actions/workflows/ci.yml/badge.svg)](https://github.com/4ltena/projstat/actions/workflows/ci.yml)
 [![downloads](https://img.shields.io/github/downloads/4ltena/projstat/total)](https://github.com/4ltena/projstat/releases)
-![platforms](https://img.shields.io/badge/platform-windows%20%7C%20macOS%20%7C%20linux-blue)
 
 A single-binary, local web dashboard that automatically sorts your local projects into three
 lanes — **Planning / Coding / Done** — using superpowers specs/plans, SDD progress, git history,
@@ -15,12 +15,21 @@ and the presence of source code. It estimates a detailed stage (①–⑦) and a
 
 Local only: no data ever leaves your machine; it listens on `127.0.0.1` only.
 
-```
-┌─ Planning ─────┐ ┌─ Coding ─────────┐ ┌─ Done ─────────┐
-│ ① Idea          │ │ ④ Implementing    │ │ ⑥ Complete      │
-│ ② Draft spec    │ │ ⑤ Pre-review      │ │ ⑦ Ops/Maintain  │
-│ ③ Plan locked   │ │                  │ │                 │
-└────────────────┘ └──────────────────┘ └─────────────────┘
+```mermaid
+flowchart LR
+    subgraph P["Planning"]
+        direction TB
+        P1["① Idea"] --> P2["② Draft spec"] --> P3["③ Plan locked"]
+    end
+    subgraph C["Coding"]
+        direction TB
+        C1["④ Implementing"] --> C2["⑤ Pre-review"]
+    end
+    subgraph D["Done"]
+        direction TB
+        D1["⑥ Complete"] --> D2["⑦ Ops/Maintain"]
+    end
+    P --> C --> D
 ```
 
 ## Features
@@ -81,14 +90,15 @@ projstat resolves the **scan-root directory** at startup using the following pri
 
 Typical layout when using rule 3:
 
-```
-~/projects/            ← scan root
-├── projstat/          ← this repository (directory name must be "projstat")
-│   └── projstat       ← built binary
-├── my-cli-tool/
-├── experiments/
-│   └── scratch-app/
-└── ...
+```mermaid
+flowchart TD
+    root["~/projects/ — scan root"]
+    root --> ps["projstat/ — this repository (directory name must be &quot;projstat&quot;)"]
+    ps --> bin["projstat — built binary"]
+    root --> cli["my-cli-tool/"]
+    root --> exp["experiments/"]
+    exp --> scratch["scratch-app/"]
+    root --> etc["..."]
 ```
 
 ### Building from source

@@ -4,10 +4,10 @@
 
 [![release](https://img.shields.io/github/v/release/4ltena/projstat?sort=semver)](https://github.com/4ltena/projstat/releases)
 [![license](https://img.shields.io/github/license/4ltena/projstat)](LICENSE)
-[![go](https://img.shields.io/github/go-mod/go-version/4ltena/projstat)](go.mod)
+![platforms](https://img.shields.io/badge/platform-windows%20%7C%20macOS%20%7C%20linux-blue)
+[![Go](https://img.shields.io/github/go-mod/go-version/4ltena/projstat?logo=go&logoColor=white)](go.mod)
 [![CI](https://github.com/4ltena/projstat/actions/workflows/ci.yml/badge.svg)](https://github.com/4ltena/projstat/actions/workflows/ci.yml)
 [![downloads](https://img.shields.io/github/downloads/4ltena/projstat/total)](https://github.com/4ltena/projstat/releases)
-![platforms](https://img.shields.io/badge/platform-windows%20%7C%20macOS%20%7C%20linux-blue)
 
 複数のローカルプロジェクトを **企画中 / コーディング中 / 完成済** の3レーンに自動分類する、
 単一バイナリのローカル Web ダッシュボード。各プロジェクトの
@@ -16,12 +16,21 @@ git 履歴・ソースコードの有無を手がかりに、詳細ステージ�
 
 外部サービスへの送信は一切なく、`127.0.0.1` でのみ待ち受けるローカル専用ツール。
 
-```
-┌─ 企画中 ──────┐ ┌─ コーディング中 ─┐ ┌─ 完成済 ──────┐
-│ ① アイデア     │ │ ④ 実装中         │ │ ⑥ 完成        │
-│ ② 企画書ドラフト│ │ ⑤ レビュー前     │ │ ⑦ 運用・メンテ │
-│ ③ プラン確定   │ │                  │ │               │
-└───────────────┘ └──────────────────┘ └───────────────┘
+```mermaid
+flowchart LR
+    subgraph P["企画中"]
+        direction TB
+        P1["① アイデア"] --> P2["② 企画書ドラフト"] --> P3["③ プラン確定"]
+    end
+    subgraph C["コーディング中"]
+        direction TB
+        C1["④ 実装中"] --> C2["⑤ レビュー前"]
+    end
+    subgraph D["完成済"]
+        direction TB
+        D1["⑥ 完成"] --> D2["⑦ 運用・メンテ"]
+    end
+    P --> C --> D
 ```
 
 ## 特徴
@@ -83,14 +92,15 @@ projstat は起動時に**スキャン対象のルートディレクトリ**を�
 
 典型的なレイアウト（ルール 3 を使う場合）:
 
-```
-~/projects/            ← スキャン対象のルート
-├── projstat/          ← このリポジトリ（ディレクトリ名が "projstat" であることが条件）
-│   └── projstat       ← ビルドしたバイナリ
-├── my-cli-tool/
-├── experiments/
-│   └── scratch-app/
-└── ...
+```mermaid
+flowchart TD
+    root["~/projects/ — スキャン対象のルート"]
+    root --> ps["projstat/ — このリポジトリ（ディレクトリ名が &quot;projstat&quot; であることが条件）"]
+    ps --> bin["projstat — ビルドしたバイナリ"]
+    root --> cli["my-cli-tool/"]
+    root --> exp["experiments/"]
+    exp --> scratch["scratch-app/"]
+    root --> etc["..."]
 ```
 
 ### ソースからのビルド

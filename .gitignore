@@ -12,5 +12,8 @@
 /.superpowers/
 HANDOFF.md
 
+# Claude 用の作業・補助ドキュメント（非公開）
+/CLAUDE.md
+
 # GoReleaser build output
 /dist/
