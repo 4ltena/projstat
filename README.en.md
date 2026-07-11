@@ -13,6 +13,9 @@ A single-binary, local web dashboard that automatically sorts your local project
 lanes — **Planning / Coding / Done** — using superpowers specs/plans, SDD progress, git history,
 and the presence of source code. It estimates a detailed stage (①–⑦) and a confidence level.
 
+Install the Claude Code hooks and your live sessions show up on the same board. projstat raises a
+desktop notification the moment a session needs you — a permission prompt, or a turn that finished.
+
 Local only: no data ever leaves your machine; it listens on `127.0.0.1` only.
 
 ```mermaid
@@ -38,7 +41,8 @@ flowchart LR
 - **Multi-signal stage detection** — Combines superpowers specs/plans, `.superpowers/sdd/progress.md` task progress, git branch/commit freshness, and the presence of source code to estimate stages ①–⑦.
 - **Confidence levels** — Each card carries a confidence rating (High / Medium / Low). By default, Low-confidence entries are hidden; a header toggle reveals them.
 - **Manifest-free code detection** — Even without `go.mod` or similar manifests, projstat detects raw `.js`/`.html` files, browser extension `manifest.json`, and sources under `src/` to flag a project as code-bearing.
-- **Optional LLM summaries** — Configure an external command to generate and cache a one-line summary per project.
+- **Claude Code session view** — Hook events are folded into a live status per session — blocked on you, your turn, or running — and sorted by urgency. Updates stream over SSE.
+- **Desktop notifications** — A banner fires the moment a session needs a human. Conversation text is never written to disk; it only ever reaches the notification.
 - **Single binary** — The UI (HTML/CSS/JS) is embedded in the binary. No runtime or extra dependencies beyond Go itself.
 
 ## Quick Start (pre-built binary)
@@ -125,6 +129,15 @@ dashboard (default <http://127.0.0.1:7777>) in your browser.
 | `-no-browser` | Do not open the browser automatically on startup |
 | `-version` / `-v` | Print version and exit |
 
+### Subcommands
+
+| Command | Description |
+|---|---|
+| `projstat hooks install` | Register the hooks in Claude Code's `settings.json` |
+| `projstat hooks uninstall` | Remove the hooks projstat registered |
+| `projstat hooks status` | Show how many projstat hook entries are installed |
+| `projstat purge --yes` | Delete the entire event log |
+
 ## Configuration (`projects.toml`)
 
 `projects.toml` in the scan root controls the project list and runtime behaviour. It is
@@ -134,7 +147,6 @@ existing file). See [`projects.example.toml`](projects.example.toml) for a full 
 ```toml
 [settings]
 port = 7777          # listening port (default 7777, 127.0.0.1 only)
-summary_cmd = ""     # optional LLM summary command (see below). Empty = disabled.
 
 [[project]]
 path = "my-cli-tool"   # path relative to root (required)
@@ -151,21 +163,88 @@ stage_override = ""    # override auto-detection: "planning" / "coding" / "done"
 `CLAUDE.md`, etc.). Without a marker it is treated as a **category**, and its immediate children
 are scanned instead. Hidden directories (`.git`, etc.) and `node_modules` are skipped.
 
-### LLM summaries (optional)
+## Claude Code hooks
 
-Set `summary_cmd` to a command containing `{file}`. projstat writes an excerpt of each project's
-specs/plans/progress to a temp file, substitutes its path for `{file}`, and runs the command.
-The first line of stdout is stored as the project's summary and cached in
-`projstat/.cache/summaries.json` keyed by the excerpt hash (the command is not re-run unless the
-content changes). An empty string disables the feature.
+Install the hooks and the board shows what your Claude Code sessions are doing right now.
 
-```toml
-summary_cmd = "llm -m gpt-4o-mini < {file}"
+### Setup
+
+```bash
+projstat hooks install     # appends the hooks to ~/.claude/settings.json
 ```
 
-The command is executed via the platform shell (Unix: `sh -c` / Windows: `cmd /C`).
-On Unix, use POSIX-shell-compatible syntax. On Windows, be mindful of `cmd /C` limitations.
-**Keep `projects.toml` to trusted content only** (see [Security and privacy](#security-and-privacy)).
+Then **restart Claude Code**. A running session holds the old settings, so no events arrive until it
+restarts. Verify with `projstat hooks status`, and remove them again with `projstat hooks uninstall`.
+Pass `--dry-run` to see what would change without writing anything.
+
+**Claude Code v2.1.196 or later is required** — that release introduced `prompt_id`, which projstat
+uses to delimit turns.
+
+`settings.json` is read as a map, and every entry projstat does not own is written back byte for
+byte. Your existing hooks, and keys the published schema does not describe, survive untouched.
+A backup is written before every change.
+
+### What you see
+
+The session view sorts sessions by urgency.
+
+| Status | Meaning |
+|---|---|
+| Blocked | Stopped on a permission prompt or an input request. It needs you |
+| Failed | The turn died on an API error |
+| Your turn | Claude answered and is waiting |
+| Running | Claude is working |
+| Idle | Open, but nothing in flight |
+
+The project view (the familiar three lanes) is untouched by events. Lanes and ordering do not move;
+a card with a live session simply gains a LIVE badge.
+
+### Notification settings
+
+Settings live in `~/.config/projstat/config.toml` (on macOS,
+`~/Library/Application Support/projstat/config.toml`). Without the file, the defaults below apply.
+
+```toml
+[notify]
+enabled = true                                                  # master switch
+events = ["Notification", "Stop", "StopFailure", "SessionEnd"]  # which events raise a banner
+min_turn_seconds = 30                                           # a shorter Stop stays silent
+mute = ["my-cli-tool"]                                          # projects that never notify
+sound = "Glass"                                                 # macOS notification sound
+notify_cmd = ""                                                 # custom notifier (see below)
+retention_days = 30                                             # how long the event log is kept
+```
+
+`min_turn_seconds` exists to silence short turns: a confirmation question and a plan proposal both
+end in the same `Stop`, so by default only turns you actually waited on are announced. `/clear` and
+`/resume` emit `SessionEnd` while the work continues, so those stay silent too.
+
+Setting `notify_cmd` replaces the OS banner with your own command. `{title}` and `{body}` are
+substituted and the command runs through the platform shell (Unix: `sh -c` / Windows: `cmd /C`).
+The notification body carries Claude's response text, so **configure a trusted command only**
+(see [Security and privacy](#security-and-privacy)).
+
+### What is stored, and what is not
+
+The event log lives in `~/.config/projstat/events/*.jsonl` (on macOS,
+`~/Library/Application Support/projstat/events/`), with directories at 0700 and files at 0600.
+Set `PROJSTAT_HOME` to move it.
+
+**Stored**: event name, timestamp, session ID, prompt ID, working directory, branch name.
+That is the whole list.
+
+**Not stored**: conversation text, prompt contents, tool input/output, the transcript path.
+Claude Code already keeps those at 0600, and projstat will not make a weaker copy of them. They
+reach the desktop notification from memory and go no further.
+
+Nothing is ever sent anywhere. To erase the log:
+
+```bash
+projstat purge --yes       # delete the entire event log
+```
+
+Segments past the retention window are dropped at startup, and hourly while projstat runs
+(default: 30 days).
 
 ## Stage detection
 
@@ -193,9 +272,14 @@ Each card displays a confidence level that reflects how certain the stage estima
 
 ## Security and privacy
 
-- **Local only**: listens on `127.0.0.1` exclusively; no outbound requests, no telemetry.
-- **`summary_cmd` is trusted**: the configured command is executed via the platform shell
-  (Unix: `sh -c` / Windows: `cmd /C`). Keep `projects.toml` to trusted content only.
+- **Local only**: listens on `127.0.0.1` exclusively; no outbound requests, no telemetry. The Host
+  header is validated too, so no website can point a DNS name at `127.0.0.1` and read your board.
+- **No conversation content is recorded**: the event log holds only the event name, timestamp,
+  session ID, prompt ID, working directory, and branch name
+  (see [What is stored, and what is not](#what-is-stored-and-what-is-not)).
+- **`notify_cmd` is trusted**: the configured command runs through the platform shell
+  (Unix: `sh -c` / Windows: `cmd /C`) and the notification body carries Claude's response text.
+  Configure a trusted command only.
 - To report a vulnerability, please open a [GitHub issue](https://github.com/4ltena/projstat/issues).
 
 ## Troubleshooting
@@ -204,11 +288,17 @@ Each card displays a confidence level that reflects how certain the stage estima
 - **Browser does not open**: projstat skips auto-open in CI/non-interactive environments. Open the printed URL manually, or pass `-no-browser` explicitly.
 - **OS blocks the binary**: see the unsigned-binary notice above.
 - **Unexpected directory scanned / `$HOME` scan refused**: specify the root via `-root` or `PROJSTAT_ROOT`.
+- **Hooks installed but no sessions appear**: restart Claude Code. Check the entry count with
+  `projstat hooks status`, and make sure `projstat` is on your `PATH`. A session whose working
+  directory maps to no project in `projects.toml` never reaches the board.
 - **Check the version**: `projstat -version`.
 
 ## Architecture
 
-projstat operates as a one-way pipeline (scan → classify → enrich → serve → render). It is stateless and re-reads the filesystem on every request.
+projstat runs in two layers. The scan layer (`config` → `scan` → `classify`) decides which projects
+exist and what stage each one is in; the event layer (`hook` → `eventstore` → `session`) annotates
+them with live session state. Events never write into the stage decision. The server does not scan
+inside a request: it recomputes only the projects whose stat fingerprint moved.
 For design details, see [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) (Japanese; English translation planned).
 
 ## Development
@@ -223,11 +313,18 @@ Key packages:
 
 | Package | Role |
 |---|---|
-| `internal/config` | Load and auto-generate `projects.toml` |
+| `internal/config` | Load `projects.toml` and the notify settings; map a cwd to a project |
 | `internal/scan` | Collect signals: git, progress.md, source code, etc. |
 | `internal/classify` | Signals → stage, sub-stage, confidence (pure functions) |
-| `internal/enrich` | Optional LLM summaries and caching |
-| `internal/server` | HTTP server and `/api/projects` endpoint |
+| `internal/paths` | Resolve the state home (`PROJSTAT_HOME` / `os.UserConfigDir()`) |
+| `internal/event` | The on-disk event type and its serialization (leaf package, no I/O) |
+| `internal/eventstore` | Append-only, time-segmented JSONL: write, read, retention |
+| `internal/hookcmd` | Accept the Claude Code payload and convert it to an `event.Event` |
+| `internal/desktopnotify` | Per-OS desktop notifications |
+| `internal/session` | Events → session state (pure functions) |
+| `internal/hooksetup` | Non-destructive merge into `~/.claude/settings.json` |
+| `internal/broadcast` | SSE fan-out with non-blocking sends |
+| `internal/server` | HTTP server, project cache, fingerprint ticks, the API endpoints |
 | `internal/model` | Shared types across packages |
 | `web` | Embedded UI (HTML/CSS/JS) |
 

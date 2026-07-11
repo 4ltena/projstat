@@ -14,6 +14,9 @@
 [superpowers](https://github.com/obra/superpowers) 成果物（specs / plans）・SDD 進捗・
 git 履歴・ソースコードの有無を手がかりに、詳細ステージ（①〜⑦）と判定の**確信度**まで推定する。
 
+Claude Code のフックを登録すれば、いま動いているセッションの状態も同じ盤に映る。権限の確認で
+止まったセッションや、応答が返ってきたセッションはデスクトップ通知で知らせる。
+
 外部サービスへの送信は一切なく、`127.0.0.1` でのみ待ち受けるローカル専用ツール。
 
 ```mermaid
@@ -41,7 +44,10 @@ flowchart LR
 - **確信度つき** — 各判定に 高 / 中 / 低 が付き、既定では「低」を隠して確かなものだけ表示。
 - **マニフェスト非依存のコード検出** — `go.mod` 等が無くても生の `.js`/`.html`、ブラウザ拡張の
   `manifest.json`、`src/` 配下のソースを見つけてコード持ちと判定。
-- **任意の LLM 要約** — 外部コマンドを設定すれば各プロジェクトの一言サマリを生成・キャッシュ。
+- **Claude Code のセッションビュー** — フックが送るイベントから、各セッションが「許可待ち」
+  「こちらの番」「応答中」のどれなのかを導出し、緊急度順に並べる。SSE でリアルタイムに更新。
+- **デスクトップ通知** — 人間の介入が必要になった瞬間に OS のバナーを出す。会話の本文は
+  ディスクへ書かず、通知にだけ載せる。
 - **単一バイナリ** — UI（HTML/CSS/JS）はバイナリに埋め込み済み。Go 以外の依存・ランタイム不要。
 
 ## クイックスタート（ビルド済みバイナリ）
@@ -127,6 +133,15 @@ go build -o projstat .
 | `-no-browser` | 起動時にブラウザを自動オープンしない |
 | `-version` / `-v` | バージョンを表示して終了 |
 
+### サブコマンド
+
+| コマンド | 説明 |
+|---|---|
+| `projstat hooks install` | Claude Code の `settings.json` にフックを登録する |
+| `projstat hooks uninstall` | 登録したフックを取り除く |
+| `projstat hooks status` | 登録済みのフック数を表示する |
+| `projstat purge --yes` | 記録したイベントログをすべて削除する |
+
 ## 設定 (`projects.toml`)
 
 ルート直下の `projects.toml` でプロジェクト一覧と動作を制御する。初回は自動生成され、
@@ -136,7 +151,6 @@ go build -o projstat .
 ```toml
 [settings]
 port = 7777          # 配信ポート（既定 7777, 127.0.0.1 のみ）
-summary_cmd = ""     # 任意の LLM 要約コマンド（後述）。空なら無効。
 
 [[project]]
 path = "my-cli-tool"   # ルートからの相対パス（必須）
@@ -154,20 +168,85 @@ stage_override = ""    # 自動判定の上書き: "planning"/"coding"/"done"
 **カテゴリ**とみなし、その直下の子をスキャンする。`.git` 等の隠しディレクトリや
 `node_modules` はスキップ。
 
-### LLM 要約（任意）
+## Claude Code のフック連携
 
-`summary_cmd` に `{file}` を含むコマンドを設定すると、各プロジェクトの specs/plans/progress
-の抜粋を一時ファイルに書き出し、`{file}` をそのパスに置換して実行する。標準出力の1行目付近を
-サマリとして表示し、`projstat/.cache/summaries.json` に抜粋ハッシュをキーにキャッシュする
-（内容が変わらない限り再実行しない）。空文字なら機能は無効。
+フックを登録すると、Claude Code のセッションがいまどうなっているかが盤に映る。
 
-```toml
-summary_cmd = "llm -m gpt-4o-mini < {file}"
+### 導入
+
+```bash
+projstat hooks install     # ~/.claude/settings.json にフックを追記する
 ```
 
-コマンドはプラットフォームのシェル（Unix: `sh -c` / Windows: `cmd /C`）経由で実行される。
-Unix では POSIX シェル互換の書き方にすること。Windows では `cmd /C` の制約に注意。
-**`projects.toml` は信頼できる内容のみ**に保つこと（[セキュリティとプライバシー](#セキュリティとプライバシー)参照）。
+追記したら **Claude Code を再起動する**。起動中のセッションは古い設定を握ったままなので、
+再起動しないとイベントは飛んでこない。登録内容は `projstat hooks status` で確認でき、
+`projstat hooks uninstall` で取り除ける。`--dry-run` を付ければ書き込まずに差分だけを見られる。
+
+**Claude Code は v2.1.196 以上が必要。** ターンの区切りに使う `prompt_id` がこの版で入った。
+
+`settings.json` は `map` として読み、projstat が所有しないエントリはバイト単位でそのまま書き戻す。
+既存のフックや、公開スキーマに載っていないキーが消えることはない。書き込み前にバックアップも取る。
+
+### 見えるもの
+
+セッションビューは各セッションを緊急度順に並べる。
+
+| 状態 | 意味 |
+|---|---|
+| 許可待ち | 権限プロンプトや入力要求で止まっている。人間の手が要る |
+| 失敗 | API エラーでターンが落ちた |
+| こちらの番 | Claude が応答を返して待っている |
+| 応答中 | Claude が作業している |
+| 待機 | 開いているが何も走っていない |
+
+プロジェクトビュー（従来の3レーン）はイベントの影響を受けない。レーンも並び順も変わらず、
+生きたセッションを持つカードに LIVE バッジが付くだけである。
+
+### 通知の設定
+
+設定は `~/.config/projstat/config.toml`（macOS では
+`~/Library/Application Support/projstat/config.toml`）に置く。ファイルが無ければ既定値で動く。
+
+```toml
+[notify]
+enabled = true                                             # 通知そのものの ON/OFF
+events = ["Notification", "Stop", "StopFailure", "SessionEnd"]  # 通知するイベント
+min_turn_seconds = 30                                      # これより短い Stop は黙る
+mute = ["my-cli-tool"]                                     # 通知しないプロジェクト名
+sound = "Glass"                                            # macOS の通知音
+notify_cmd = ""                                            # 独自の通知コマンド（後述）
+retention_days = 30                                        # イベントログの保持日数
+```
+
+`min_turn_seconds` は短いターンを黙らせるためにある。確認の問い返しもプランの提案も同じ `Stop`
+で終わるので、既定では30秒以上待たされたターンだけを知らせる。`/clear` と `/resume` は
+`SessionEnd` を出すが作業は続いているため、これも通知しない。
+
+`notify_cmd` を設定すると OS 標準のバナーの代わりにそのコマンドを実行する。`{title}` と
+`{body}` が置換され、シェル（Unix: `sh -c` / Windows: `cmd /C`）経由で実行される。通知の本文には
+Claude の応答が載るため、**信頼できるコマンドだけ**を設定すること
+（[セキュリティとプライバシー](#セキュリティとプライバシー)参照）。
+
+### 保存するもの、保存しないもの
+
+イベントログは `~/.config/projstat/events/*.jsonl`（macOS では
+`~/Library/Application Support/projstat/events/`）に、ディレクトリ 0700・ファイル 0600 で置く。
+`PROJSTAT_HOME` で場所を変えられる。
+
+**保存するもの** — イベント名、時刻、セッションID、プロンプトID、作業ディレクトリ、ブランチ名。
+これで全部である。
+
+**保存しないもの** — 会話の本文、プロンプトの内容、ツールの入出力、トランスクリプトへのパス。
+Claude Code がこれらを 0600 で保持しているところへ、より弱い複製をわざわざ作らない。デスクトップ
+通知の本文にだけメモリ上から載せる。
+
+外部への送信は一切ない。消したいときは次を実行する。
+
+```bash
+projstat purge --yes       # イベントログをすべて削除
+```
+
+保持期間を過ぎたセグメントは projstat の起動時と、起動中は1時間ごとに自動で消える（既定30日）。
 
 ## ステージ判定
 
@@ -194,9 +273,12 @@ Unix では POSIX シェル互換の書き方にすること。Windows では `c
 
 ## セキュリティとプライバシー
 
-- **ローカル専用**: `127.0.0.1` のみで待ち受け、外部送信・テレメトリは一切ない。
-- **`summary_cmd` は信頼前提**: 設定したコマンドはシェル（Unix: `sh -c` / Windows: `cmd /C`）で実行される。
-  `projects.toml` は信頼できる内容のみにすること。
+- **ローカル専用**: `127.0.0.1` のみで待ち受け、外部送信・テレメトリは一切ない。Host ヘッダも
+  検証するので、外部の Web ページが DNS 名を `127.0.0.1` へ向けて盤を読み出すこともできない。
+- **会話の内容は記録しない**: イベントログに載るのはイベント名・時刻・セッションID・
+  プロンプトID・作業ディレクトリ・ブランチ名だけ（[保存するもの、保存しないもの](#保存するもの保存しないもの)参照）。
+- **`notify_cmd` は信頼前提**: 設定したコマンドはシェル（Unix: `sh -c` / Windows: `cmd /C`）で
+  実行され、通知の本文には Claude の応答が載る。信頼できるコマンドだけを設定すること。
 - 脆弱性を見つけた場合は [GitHub Issues](https://github.com/4ltena/projstat/issues) で報告してください。
 
 ## トラブルシューティング
@@ -205,11 +287,17 @@ Unix では POSIX シェル互換の書き方にすること。Windows では `c
 - **ブラウザが開かない**: CI/非対話環境では自動で開かない。表示された URL を手動で開くか、`-no-browser` を明示。
 - **OS にブロックされる**: 上記「未署名バイナリの注意」を参照。
 - **意図しないディレクトリがスキャンされる/`$HOME` 走査を拒否された**: `-root` か `PROJSTAT_ROOT` でルートを明示。
+- **フックを入れたのにセッションが出ない**: Claude Code を再起動したか確認する。`projstat hooks status`
+  でフック数を確認し、`projstat` が PATH に通っていることも確かめる。セッションの作業ディレクトリが
+  `projects.toml` のどのプロジェクトにも属さない場合、そのセッションは盤に出ない。
 - **版の確認**: `projstat -version`。
 
 ## アーキテクチャ
 
-projstat は一方向パイプライン（scan → classify → enrich → serve → render）で動作します。ステートレスで、リクエストのたびにファイルシステムを再読みします。設計の詳細は [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) を参照。
+projstat は二層構造で動く。走査層（`config` → `scan` → `classify`）がプロジェクトの母集合と段階を
+決め、イベント層（`hook` → `eventstore` → `session`）がセッションの現在状態を重ねる。イベントは
+段階判定に一切書き込まない。サーバはリクエストの中でスキャンせず、stat の指紋が動いたプロジェクト
+だけを再計算する。設計の詳細は [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) を参照。
 
 ## 開発
 
@@ -223,11 +311,18 @@ go vet ./...         # 静的解析
 
 | パッケージ | 役割 |
 |---|---|
-| `internal/config` | `projects.toml` のロード／自動生成 |
+| `internal/config` | `projects.toml` と通知設定のロード、cwd → プロジェクトの解決 |
 | `internal/scan` | git・progress.md・ソースコード等のシグナル収集 |
 | `internal/classify` | シグナル → ステージ・サブステージ・確信度（純関数） |
-| `internal/enrich` | 任意の LLM 要約とキャッシュ |
-| `internal/server` | HTTP サーバと `/api/projects` |
+| `internal/paths` | 状態の置き場所（`PROJSTAT_HOME` / `os.UserConfigDir()`）の解決 |
+| `internal/event` | ディスクへ書くイベント型とシリアライズ（I/O を持たない葉パッケージ） |
+| `internal/eventstore` | 時刻で分割した追記専用 JSONL の書き込み・読み出し・保持期間 |
+| `internal/hookcmd` | Claude Code のペイロード受理と `event.Event` への変換 |
+| `internal/desktopnotify` | OS ごとのデスクトップ通知 |
+| `internal/session` | イベント列 → セッション状態（純関数） |
+| `internal/hooksetup` | `~/.claude/settings.json` の非破壊マージ |
+| `internal/broadcast` | SSE のファンアウト（非ブロッキング送信） |
+| `internal/server` | HTTP サーバ、キャッシュ、指紋ティック、各 API |
 | `internal/model` | パッケージ間で共有する型 |
 | `web` | 埋め込み UI（HTML/CSS/JS） |
 
