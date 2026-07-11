@@ -57,12 +57,23 @@ type Server struct {
 	retention int
 	settings  string
 
-	mu       sync.RWMutex
-	sessions []sessionView
-	corrupt  int
-	unmapped int
-	lastSig  string
+	mu sync.RWMutex
+	// sessions is what the board shows. unmappedDirs holds the cwds that landed
+	// in no configured project and were therefore dropped: without surfacing
+	// them, a session in a project that is missing from projects.toml simply
+	// vanishes from the board with no explanation. projects.toml is only
+	// generated when absent, so any directory created after the first run is
+	// invisible until the user adds it — which is exactly the case that bites.
+	sessions     []sessionView
+	unmappedDirs []string
+	corrupt      int
+	unmapped     int
+	lastSig      string
 }
+
+// maxUnmappedShown bounds the cwd list we keep for the UI. It is a hint, not a
+// log: a handful is enough to tell the user which project to add.
+const maxUnmappedShown = 5
 
 // sessionView is a derived session plus the project it landed in. session.Session
 // is embedded, so the JSON stays flat.
@@ -185,10 +196,16 @@ func (s *Server) reloadSessions() bool {
 	views := make([]sessionView, 0, len(derived))
 	live := map[string]bool{}
 	unmapped := 0
+	seen := map[string]bool{}
+	dirs := []string{}
 	for _, d := range derived {
 		pc, ok := config.ResolveProject(d.CWD, s.root, s.cfg.Projects)
 		if !ok {
 			unmapped++
+			if !seen[d.CWD] && len(dirs) < maxUnmappedShown {
+				seen[d.CWD] = true
+				dirs = append(dirs, d.CWD)
+			}
 			continue
 		}
 		name := pc.Name
@@ -199,10 +216,10 @@ func (s *Server) reloadSessions() bool {
 		live[pc.Path] = true
 	}
 
-	sig := fmt.Sprintf("%v|%d|%d", views, corrupt, unmapped)
+	sig := fmt.Sprintf("%v|%d|%d|%v", views, corrupt, unmapped, dirs)
 	s.mu.Lock()
 	changed := sig != s.lastSig
-	s.sessions, s.corrupt, s.unmapped, s.lastSig = views, corrupt, unmapped, sig
+	s.sessions, s.corrupt, s.unmapped, s.unmappedDirs, s.lastSig = views, corrupt, unmapped, dirs, sig
 	s.mu.Unlock()
 	if changed {
 		s.cache.setLive(live)
@@ -211,9 +228,16 @@ func (s *Server) reloadSessions() bool {
 }
 
 func (s *Server) snapshotJSON() []byte {
+	s.mu.RLock()
+	dirs := s.unmappedDirs
+	s.mu.RUnlock()
+	if dirs == nil {
+		dirs = []string{}
+	}
 	b, _ := json.Marshal(map[string]any{
-		"projects": s.cache.snapshot(),
-		"sessions": s.sessionsSnapshot(),
+		"projects":     s.cache.snapshot(),
+		"sessions":     s.sessionsSnapshot(),
+		"unmappedDirs": dirs,
 	})
 	return b
 }

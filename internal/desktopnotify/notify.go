@@ -6,6 +6,7 @@
 package desktopnotify
 
 import (
+	"os"
 	"os/exec"
 	"strings"
 )
@@ -23,16 +24,21 @@ type Notifier interface {
 }
 
 // Command builds the argv for goos. notifyCmd, when non-empty, overrides the
-// per-OS default and is run through sh -c with {title} and {body} substituted;
-// that is the escape hatch for ntfy, Slack, and the like.
+// per-OS default and is run through sh -c; that is the escape hatch for ntfy,
+// Slack, and the like.
+//
+// The notification text is NOT substituted into notifyCmd. It reaches the
+// command through the environment (see Env), and the user's script reads
+// $PROJSTAT_TITLE and $PROJSTAT_BODY. Interpolating it into the command string
+// would be a command-injection hole with the assistant's own output as the
+// payload: Body carries a line of Claude's reply, and any text that escaped the
+// user's quoting would run as a shell command in the hook.
 //
 // ok is false when the OS has no supported notifier. That is not an error: the
 // caller carries on without notifying.
 func Command(goos string, n Notification, notifyCmd string) (string, []string, bool) {
 	if notifyCmd != "" {
-		s := strings.ReplaceAll(notifyCmd, "{title}", n.Title)
-		s = strings.ReplaceAll(s, "{body}", n.Body)
-		return "sh", []string{"-c", s}, true
+		return "sh", []string{"-c", notifyCmd}, true
 	}
 	switch goos {
 	case "darwin":
@@ -73,6 +79,17 @@ func escapePowerShell(s string) string {
 	return strings.ReplaceAll(s, "\n", " ")
 }
 
+// Env is how the notification text reaches a custom notify_cmd. Passing it in
+// the environment rather than the command string means the shell never re-parses
+// our data, so no quoting mistake can turn Claude's reply into a command.
+func Env(n Notification) []string {
+	return []string{
+		"PROJSTAT_TITLE=" + n.Title,
+		"PROJSTAT_BODY=" + n.Body,
+		"PROJSTAT_SOUND=" + n.Sound,
+	}
+}
+
 type execNotifier struct {
 	goos      string
 	notifyCmd string
@@ -86,5 +103,7 @@ func (e execNotifier) Notify(n Notification) error {
 	if !ok {
 		return nil
 	}
-	return exec.Command(name, args...).Run()
+	cmd := exec.Command(name, args...)
+	cmd.Env = append(os.Environ(), Env(n)...)
+	return cmd.Run()
 }

@@ -45,14 +45,23 @@ type Event struct {
 	MType  string `json:"mtype,omitempty"`
 }
 
+// MaxNameBytes caps the fields the minimal fallback record keeps. It exists so
+// the fallback is guaranteed to fit, whatever was handed in.
+const MaxNameBytes = 64
+
 // MarshalLine encodes e as JSON with a trailing newline in ONE buffer, so the
 // caller can hand it to a single Write. Callers must not encode and newline
 // separately: two writes can interleave with a concurrent appender.
 //
 // Oversize records are truncated field by field rather than rejected. Losing a
 // long branch name is acceptable; losing the event is not.
+//
+// The loop is bounded and every exit clamps its own output. This runs inside the
+// hook, and a hook that never returns is worse than one that fails: Claude Code
+// waits on it. An earlier version left Ev untrimmed in both shrink() and the
+// fallback, so an oversize Ev spun here forever.
 func MarshalLine(e Event) ([]byte, error) {
-	for {
+	for i := 0; i < len(shrinkTargets(&e))+2; i++ {
 		b, err := json.Marshal(e)
 		if err != nil {
 			return nil, err
@@ -61,16 +70,33 @@ func MarshalLine(e Event) ([]byte, error) {
 			return append(b, '\n'), nil
 		}
 		if !shrink(&e, len(b)+1-MaxLineBytes) {
-			// Nothing left to shrink; emit a minimal record instead of dropping it.
-			e = Event{V: e.V, Ev: e.Ev, TS: e.TS, SID: truncate(e.SID, 64)}
+			// Nothing left to shrink. Fall back to a record that cannot be
+			// oversize: every remaining field is clamped, Ev included.
+			e = Event{
+				V:   e.V,
+				Ev:  truncate(e.Ev, MaxNameBytes),
+				TS:  e.TS,
+				SID: truncate(e.SID, MaxNameBytes),
+			}
 		}
 	}
+	// Unreachable while the fallback above is clamped, but a hook must not spin
+	// even if someone later widens the record.
+	b, err := json.Marshal(Event{V: SchemaVersion, Ev: truncate(e.Ev, MaxNameBytes), TS: e.TS})
+	if err != nil {
+		return nil, err
+	}
+	return append(b, '\n'), nil
+}
+
+func shrinkTargets(e *Event) []*string {
+	return []*string{&e.CWD, &e.Br, &e.Reason, &e.Tool, &e.MType, &e.PID, &e.SID}
 }
 
 // shrink trims the longest trimmable field by at least n bytes. It reports
 // whether anything was trimmed.
 func shrink(e *Event, n int) bool {
-	targets := []*string{&e.CWD, &e.Br, &e.Reason, &e.Tool, &e.MType, &e.PID}
+	targets := shrinkTargets(e)
 	longest := (*string)(nil)
 	for _, t := range targets {
 		if longest == nil || len(*t) > len(*longest) {

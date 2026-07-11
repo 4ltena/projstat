@@ -219,11 +219,19 @@ retention_days = 30                                             # how long the e
 end in the same `Stop`, so by default only turns you actually waited on are announced. `/clear` and
 `/resume` emit `SessionEnd` while the work continues, so those stay silent too.
 
-Setting `notify_cmd` replaces the OS banner with your own command. `{title}` and `{body}` are
-substituted and the result is passed to `sh -c`, so this option is **macOS/Linux only**. On Windows
-`sh` is not found and no notification appears; use the default toast instead. The notification body
-carries Claude's response text, so **configure a trusted command only**
-(see [Security and privacy](#security-and-privacy)).
+Setting `notify_cmd` replaces the OS banner with your own command. The command is passed to `sh -c`,
+so this option is **macOS/Linux only**. On Windows `sh` is not found and no notification appears; use
+the default toast instead.
+
+The notification text is not substituted into the command string. It arrives in the environment:
+read `$PROJSTAT_TITLE`, `$PROJSTAT_BODY`, and `$PROJSTAT_SOUND`. The body carries Claude's response
+text, and interpolating it would let a quote in that response escape the shell's parsing and run as
+a command. Passing it through the environment means the shell never re-parses our data, so that path
+does not exist.
+
+```toml
+notify_cmd = 'ntfy publish mytopic "$PROJSTAT_TITLE: $PROJSTAT_BODY"'
+```
 
 ### What is stored, and what is not
 
@@ -278,9 +286,10 @@ Each card displays a confidence level that reflects how certain the stage estima
 - **No conversation content is recorded**: the event log holds only the event name, timestamp,
   session ID, prompt ID, working directory, and branch name
   (see [What is stored, and what is not](#what-is-stored-and-what-is-not)).
-- **`notify_cmd` is trusted**: the configured command runs under `sh -c`, and `{title}`/`{body}` are
-  interpolated without quoting. The notification body carries Claude's response text, so a response
-  containing quotes can escape the shell's parsing. Configure a trusted command only.
+- **`notify_cmd` never has the notification text spliced into it**: the configured command runs under
+  `sh -c`, but the title and body reach it through `$PROJSTAT_TITLE` and `$PROJSTAT_BODY` rather than
+  string substitution. The body carries Claude's response text, and interpolating it would turn a
+  quote in that response into arbitrary command execution.
 - To report a vulnerability, please open a [GitHub issue](https://github.com/4ltena/projstat/issues).
 
 ## Troubleshooting

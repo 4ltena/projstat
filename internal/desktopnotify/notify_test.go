@@ -48,13 +48,37 @@ func TestCommandLinuxUsesNotifySend(t *testing.T) {
 	}
 }
 
-func TestCommandCustomOverridesOS(t *testing.T) {
-	name, args, ok := Command("darwin", Notification{Title: "T", Body: "B"}, `ntfy publish mytopic "{title}: {body}"`)
+func TestCommandCustomDoesNotInterpolateIntoTheShellString(t *testing.T) {
+	// Body carries a line of Claude's own reply. If it were substituted into the
+	// command string, this payload would run `touch /tmp/pwned` in the user's shell.
+	evil := Notification{
+		Title: "proj",
+		Body:  `x"; touch /tmp/pwned; echo "`,
+	}
+	name, args, ok := Command("darwin", evil, `ntfy publish mytopic "$PROJSTAT_TITLE: $PROJSTAT_BODY"`)
 	if !ok || name != "sh" || args[0] != "-c" {
 		t.Fatalf("got %q %v ok=%v", name, args, ok)
 	}
-	if !strings.Contains(args[1], "T: B") {
-		t.Fatalf("{title} and {body} must be substituted: %s", args[1])
+	if strings.Contains(args[1], "touch /tmp/pwned") {
+		t.Fatalf("notification text was interpolated into the shell command: %s", args[1])
+	}
+	if !strings.Contains(args[1], "$PROJSTAT_BODY") {
+		t.Fatalf("the command must be passed through untouched: %s", args[1])
+	}
+}
+
+func TestEnvCarriesTheText(t *testing.T) {
+	env := Env(Notification{Title: "T", Body: "B", Sound: "Glass"})
+	want := map[string]bool{"PROJSTAT_TITLE=T": false, "PROJSTAT_BODY=B": false, "PROJSTAT_SOUND=Glass": false}
+	for _, e := range env {
+		if _, ok := want[e]; ok {
+			want[e] = true
+		}
+	}
+	for k, seen := range want {
+		if !seen {
+			t.Fatalf("missing %q in %v", k, env)
+		}
 	}
 }
 

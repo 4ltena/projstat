@@ -8,7 +8,7 @@ const STATUS_LABEL = {
   unknown: "不明",
 };
 
-let state = { projects: [], sessions: [] };
+let state = { projects: [], sessions: [], unmappedDirs: [] };
 let lastPayload = "";
 let view = "sessions";
 let frame = null;
@@ -37,11 +37,12 @@ function connect() {
 }
 
 async function load() {
-  const [projects, sessions] = await Promise.all([
+  const [projects, sessions, meta] = await Promise.all([
     fetch("/api/projects").then(r => r.json()),
     fetch("/api/sessions").then(r => r.json()),
+    fetch("/api/meta").then(r => r.json()),
   ]);
-  apply({ projects, sessions });
+  apply({ projects, sessions, unmappedDirs: state.unmappedDirs, unmappedCount: meta.unmapped });
 }
 
 function render() {
@@ -58,7 +59,19 @@ function renderSessions() {
   const rows = collapse(state.sessions)
     .filter(s => !q || (s.name + " " + (s.category || "")).toLowerCase().includes(q));
 
-  document.getElementById("no-hook").hidden = state.sessions.length > 0;
+  const dirs = state.unmappedDirs || [];
+  document.getElementById("no-hook").hidden = state.sessions.length > 0 || dirs.length > 0;
+
+  // projects.toml に載っていないディレクトリのセッションは盤に出せない。黙って
+  // 消すと「なぜ出ないのか」が分からなくなるので、どのパスが落ちたかを示す。
+  const warn = document.getElementById("unmapped");
+  warn.hidden = dirs.length === 0;
+  if (dirs.length > 0) {
+    warn.innerHTML =
+      `projects.toml に無いディレクトリのセッションが ${dirs.length} 件あります。` +
+      `盤に出すには projects.toml に追加してください。<br>` +
+      dirs.map(d => `<code>${esc(d)}</code>`).join("<br>");
+  }
 
   for (const s of rows) {
     const tr = document.createElement("tr");

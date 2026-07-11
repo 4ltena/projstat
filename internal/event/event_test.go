@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestMarshalLineEndsWithSingleNewline(t *testing.T) {
@@ -53,5 +54,56 @@ func TestMarshalLineTruncatesOversizeFields(t *testing.T) {
 	var back Event
 	if err := json.Unmarshal(bytes.TrimSuffix(b, []byte("\n")), &back); err != nil {
 		t.Fatalf("truncated line must stay valid JSON: %v", err)
+	}
+}
+
+// フックの中で回るコードなので、返らないことは非0終了より悪い。Claude Code は
+// フックの完了を待つ。以前の実装は Ev を縮小対象にも最小レコードにも含めておらず、
+// 巨大な Ev で永久に回った。
+func TestMarshalLineTerminatesOnOversizeEventName(t *testing.T) {
+	done := make(chan []byte, 1)
+	go func() {
+		b, err := MarshalLine(Event{V: SchemaVersion, Ev: strings.Repeat("E", 9000), TS: 1, SID: "s", CWD: "/w"})
+		if err != nil {
+			done <- nil
+			return
+		}
+		done <- b
+	}()
+	select {
+	case b := <-done:
+		if b == nil {
+			t.Fatal("MarshalLine returned an error instead of a clamped record")
+		}
+		if len(b) > MaxLineBytes {
+			t.Fatalf("line is %d bytes, want <= %d", len(b), MaxLineBytes)
+		}
+		var back Event
+		if err := json.Unmarshal(bytes.TrimSuffix(b, []byte("\n")), &back); err != nil {
+			t.Fatalf("clamped line must stay valid JSON: %v", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("MarshalLine did not return; a hook that never returns hangs Claude Code")
+	}
+}
+
+// 縮小可能なフィールドがすべて巨大でも返ること。
+func TestMarshalLineTerminatesWhenEverythingIsOversize(t *testing.T) {
+	big := strings.Repeat("x", 5000)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		b, err := MarshalLine(Event{
+			V: SchemaVersion, Ev: big, TS: 1, SID: big, PID: big,
+			CWD: big, Br: big, Reason: big, Tool: big, MType: big,
+		})
+		if err == nil && len(b) > MaxLineBytes {
+			t.Errorf("line is %d bytes, want <= %d", len(b), MaxLineBytes)
+		}
+	}()
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("MarshalLine did not return")
 	}
 }

@@ -33,6 +33,11 @@ button:hover { border-color:var(--mut); }
 .hint { color:var(--mut); background:var(--card); border:1px solid var(--line);
         border-radius:8px; padding:.6rem .7rem; margin:0 0 .8rem; }
 .hint code { color:var(--fg); }
+/* 未登録プロジェクトの警告。黙って盤から消えるより、なぜ出ないかを示す。 */
+.warn { color:var(--fg); background:var(--card); border:1px solid var(--waiting, #b58900);
+        border-left:3px solid var(--waiting, #b58900); border-radius:8px;
+        padding:.6rem .7rem; margin:0 0 .8rem; font-size:.85rem; line-height:1.6; }
+.warn code { color:var(--mut); }
 table.sessions { width:100%; border-collapse:collapse; }
 table.sessions th { text-align:left; font-size:.75rem; font-weight:600; color:var(--mut);
         padding:.2rem .6rem .35rem; border-bottom:1px solid var(--line); }
