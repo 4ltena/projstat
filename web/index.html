@@ -9,17 +9,36 @@
 <body>
   <header>
     <h1>projstat</h1>
+    <nav class="tabs">
+      <button id="tab-sessions" class="tab active" data-view="sessions">セッション</button>
+      <button id="tab-projects" class="tab" data-view="projects">プロジェクト</button>
+      <span id="conn" class="conn" title="接続状態"></span>
+    </nav>
     <div class="controls">
       <input id="filter" type="text" placeholder="名前・カテゴリで絞り込み">
-      <label><input id="lowconf" type="checkbox"> 確信度「低」も表示</label>
-      <button id="rescan">再スキャン</button>
+      <label class="only-projects"><input id="lowconf" type="checkbox"> 確信度「低」も表示</label>
+      <button id="rescan">再読み込み</button>
     </div>
   </header>
-  <main id="board">
+
+  <main id="sessions-view">
+    <p id="no-hook" class="hint" hidden>
+      Claude Code のフックが未導入です。<code>projstat hooks install</code> を実行して Claude Code を再起動してください。
+    </p>
+    <table class="sessions">
+      <thead>
+        <tr><th>状態</th><th>プロジェクト</th><th>ブランチ</th><th>経過</th><th>直近のターン</th></tr>
+      </thead>
+      <tbody id="session-rows"></tbody>
+    </table>
+  </main>
+
+  <main id="projects-view" hidden>
     <section class="col" data-stage="planning"><h2>企画中</h2><div class="cards"></div></section>
     <section class="col" data-stage="coding"><h2>コーディング中</h2><div class="cards"></div></section>
     <section class="col" data-stage="done"><h2>完成済</h2><div class="cards"></div></section>
   </main>
+
   <footer id="meta" class="ver"></footer>
   <script src="app.js"></script>
 </body>
