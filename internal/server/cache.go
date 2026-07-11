@@ -85,9 +85,20 @@ func (c *cache) track(path string) {
 	c.order = append(c.order, path)
 }
 
+// put stores a freshly built project, carrying the event layer's Live flag over
+// from the previous record.
+//
+// buildOne belongs to the scan layer and knows nothing about sessions, so every
+// project it returns has Live=false. Taking that at face value would let the
+// 30s full sweep blank every LIVE badge, and reloadSessions would not put them
+// back: it only calls setLive when the derived session state *changes*, and a
+// session that is merely open does not change. The two layers own disjoint
+// fields — scan owns Stage/SubStage/Confidence, the event layer owns Live —
+// and neither may overwrite the other's.
 func (c *cache) put(p model.Project, fp string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	p.Live = c.byPath[p.Path].Live
 	c.byPath[p.Path] = p
 	c.fps[p.Path] = fp
 }

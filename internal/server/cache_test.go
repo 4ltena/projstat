@@ -104,6 +104,29 @@ func TestRefreshOnlyRecomputesChangedProjects(t *testing.T) {
 	}
 }
 
+// Live belongs to the event layer, and a rebuild by the scan layer must not
+// erase it. buildOne knows nothing about sessions, so every project it returns
+// has Live=false; if put took that at face value, the 30s full sweep would
+// blank every LIVE badge on the board. reloadSessions only calls setLive when
+// the derived state *changes*, so nothing would ever put the badge back: an
+// open session would go dark until it happened to move.
+func TestRefreshKeepsTheLiveFlagSetByTheEventLayer(t *testing.T) {
+	root := t.TempDir()
+	mkfile(t, filepath.Join(root, "A", "README.md"), "# a")
+	cfg := config.Config{Projects: []config.Project{{Path: "A", Name: "A"}}}
+
+	c := newCache()
+	c.refresh(cfg, root, time.Now().Unix(), true, 1)
+	c.setLive(map[string]bool{"A": true})
+
+	// The slow sweep forces a rebuild of every project.
+	c.refresh(cfg, root, time.Now().Unix(), true, 1)
+
+	if !c.snapshot()[0].Live {
+		t.Fatal("a forced rebuild cleared Live; the LIVE badge would vanish while the session is still open")
+	}
+}
+
 func TestSetLiveDoesNotDisturbTheScanLayer(t *testing.T) {
 	root := t.TempDir()
 	mkfile(t, filepath.Join(root, "A", "docs/superpowers/specs/2026-06-01-a-design.md"), "# a")
