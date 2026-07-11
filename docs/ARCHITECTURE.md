@@ -90,10 +90,11 @@ flowchart TB
 
 ### git シグナル (`GitSignals`)
 
-git の起動は1プロジェクトあたり5プロセスから2プロセスへ減らした。`status --porcelain=v2 --branch`
-でブランチと dirty を、`log -1 --format=%H %ct` で HEAD の SHA と最終コミット時刻を取る。
-コミット数の `rev-list --count` だけは追加で呼ぶが、HEAD の SHA をキーにプロセス内へキャッシュ
-するため、HEAD が動かない限り再実行しない。
+git の起動は1プロジェクトあたり5プロセスから、定常状態で2プロセスへ減らした。
+`status --porcelain=v2 --branch` でブランチと dirty を、`log -1 --format=%H %ct` で HEAD の SHA と
+最終コミット時刻を取る。コミット数の `rev-list --count` は HEAD の SHA をキーにプロセス内へ
+キャッシュするため、HEAD が動かない限り再実行しない。したがって HEAD が動いた直後だけ3プロセス、
+以降は2プロセスになる。
 
 実装上の約束が3つある。
 
@@ -207,9 +208,14 @@ Claude Code の動作そのものを壊す。
 ### 通知 (`internal/desktopnotify`)
 
 OS ごとにコマンドを組み立てて発火する。macOS は `osascript` の `display notification`、Linux は
-`notify-send`、Windows は PowerShell のトースト。`notify_cmd` を設定すればそちらを使う。macOS
-経路は AppleScript のリテラルを組み立てるため、バックスラッシュを先に、引用符を後にエスケープ
-する。順序を逆にすると、自分がエスケープしたバックスラッシュを二重に壊す。
+`notify-send`、Windows は PowerShell のトースト。macOS 経路は AppleScript のリテラルを組み立てる
+ため、バックスラッシュを先に、引用符を後にエスケープする。順序を逆にすると、自分がエスケープした
+バックスラッシュを二重に壊す。
+
+`notify_cmd` を設定すると OS 判定より前にそちらを採る。置換した文字列は `goos` を見ずに
+`sh -c` へ渡すため、この経路は `sh` のある環境専用である（Windows には `cmd /C` の分岐が無い）。
+`{title}` と `{body}` は引用符を付けずに埋め込むので、通知の本文がシェルの解釈を抜け出しうる。
+利用者が明示的にオプトインしたコマンドだけが対象であり、既定では通らない経路である。
 
 何を通知するかは `config.NotifyConfig.ShouldNotify` が決める。`Stop` は `min_turn_seconds`
 （既定30秒）より短いターンでは黙る。確認の問い返しもプランの提案も `Stop` で終わるため、実際に

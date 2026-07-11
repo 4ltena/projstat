@@ -15,8 +15,9 @@ Claude Code のフックからイベントを受け取り、セッションの�
   Claude Code は v2.1.196 以上が必要。
 - セッションビュー。各セッションが許可待ち・こちらの番・応答中のどれなのかをイベント列から導出し、
   緊急度順に並べる。プロジェクトビューはイベントの影響を受けず、LIVE バッジが付くだけである。
-- デスクトップ通知。macOS・Linux・Windows の各経路に加え、`notify_cmd` で独自のコマンドも使える。
-  短いターンを黙らせる `min_turn_seconds`、プロジェクト単位の `mute` を設定できる。
+- デスクトップ通知。macOS・Linux・Windows の各経路に加え、`notify_cmd` で独自のコマンドも使える
+  （`sh -c` に渡すため macOS / Linux 限定）。短いターンを黙らせる `min_turn_seconds`、
+  プロジェクト単位の `mute` を設定できる。
 - SSE (`/api/stream`) とセッション一覧 (`/api/sessions`)。ブラウザは再読み込みなしで更新される。
 - `projstat hooks install/uninstall/status` と `projstat purge` サブコマンド。
 - 通知とイベントログの設定ファイル `~/.config/projstat/config.toml`（macOS では
@@ -25,8 +26,8 @@ Claude Code のフックからイベントを受け取り、セッションの�
 ### 変更
 
 - サーバはリクエストの中でスキャンしなくなった。起動時にキャッシュを温め、1秒ごとに stat の指紋を
-  取り、動いたプロジェクトだけを再計算する。git の起動は1プロジェクトあたり5プロセスから2プロセスへ
-  減らし、`GIT_OPTIONAL_LOCKS=0` と3秒のタイムアウトを付けた。
+  取り、動いたプロジェクトだけを再計算する。git の起動は1プロジェクトあたり5プロセスから、定常状態で
+  2プロセスへ減らし、`GIT_OPTIONAL_LOCKS=0` と3秒のタイムアウトを付けた。
 - `docs/ARCHITECTURE.md` を二層構造（走査層とイベント層）の記述へ全面改訂した。
 
 ### 削除

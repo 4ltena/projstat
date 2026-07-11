@@ -220,8 +220,9 @@ end in the same `Stop`, so by default only turns you actually waited on are anno
 `/resume` emit `SessionEnd` while the work continues, so those stay silent too.
 
 Setting `notify_cmd` replaces the OS banner with your own command. `{title}` and `{body}` are
-substituted and the command runs through the platform shell (Unix: `sh -c` / Windows: `cmd /C`).
-The notification body carries Claude's response text, so **configure a trusted command only**
+substituted and the result is passed to `sh -c`, so this option is **macOS/Linux only**. On Windows
+`sh` is not found and no notification appears; use the default toast instead. The notification body
+carries Claude's response text, so **configure a trusted command only**
 (see [Security and privacy](#security-and-privacy)).
 
 ### What is stored, and what is not
@@ -277,9 +278,9 @@ Each card displays a confidence level that reflects how certain the stage estima
 - **No conversation content is recorded**: the event log holds only the event name, timestamp,
   session ID, prompt ID, working directory, and branch name
   (see [What is stored, and what is not](#what-is-stored-and-what-is-not)).
-- **`notify_cmd` is trusted**: the configured command runs through the platform shell
-  (Unix: `sh -c` / Windows: `cmd /C`) and the notification body carries Claude's response text.
-  Configure a trusted command only.
+- **`notify_cmd` is trusted**: the configured command runs under `sh -c`, and `{title}`/`{body}` are
+  interpolated without quoting. The notification body carries Claude's response text, so a response
+  containing quotes can escape the shell's parsing. Configure a trusted command only.
 - To report a vulnerability, please open a [GitHub issue](https://github.com/4ltena/projstat/issues).
 
 ## Troubleshooting
