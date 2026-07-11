@@ -27,6 +27,10 @@ func main() {
 		case "hook":
 			// Always exit 0. See runHook.
 			os.Exit(runHook(os.Args[2:], os.Stdin, os.Stderr))
+		case "hooks":
+			os.Exit(runHooks(os.Args[2:], os.Stdout, os.Stderr))
+		case "purge":
+			os.Exit(runPurge(os.Args[2:], os.Stdout, os.Stderr))
 		}
 	}
 
