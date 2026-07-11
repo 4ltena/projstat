@@ -87,3 +87,40 @@ func TestLoad_GeneratesWhenMissing(t *testing.T) {
 		t.Fatalf("Load should write the generated file: %v", err)
 	}
 }
+
+func TestLoadNotifyDefaultsWhenMissing(t *testing.T) {
+	n := LoadNotify(filepath.Join(t.TempDir(), "nope.toml"))
+	if !n.Enabled || n.MinTurnSeconds != 30 || n.RetentionDays != 30 {
+		t.Fatalf("missing config must yield working defaults: %+v", n)
+	}
+}
+
+func TestShouldNotify(t *testing.T) {
+	n := LoadNotify(filepath.Join(t.TempDir(), "nope.toml"))
+	n.Mute = []string{"Other/scratch"}
+
+	cases := []struct {
+		name        string
+		ev, reason  string
+		turnSeconds int
+		proj        string
+		want        bool
+	}{
+		{"short stop is suppressed", "Stop", "", 5, "Webs/foo", false},
+		{"long stop notifies", "Stop", "", 120, "Webs/foo", true},
+		{"permission prompt always notifies", "Notification", "", 0, "Webs/foo", true},
+		{"clear is not a real session end", "SessionEnd", "clear", 0, "Webs/foo", false},
+		{"resume is not a real session end", "SessionEnd", "resume", 0, "Webs/foo", false},
+		{"logout is a real session end", "SessionEnd", "logout", 0, "Webs/foo", true},
+		{"api failure notifies", "StopFailure", "rate_limit", 0, "Webs/foo", true},
+		{"muted project stays silent", "Notification", "", 0, "Other/scratch", false},
+		{"unrecorded event stays silent", "PreToolUse", "", 0, "Webs/foo", false},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			if got := n.ShouldNotify(c.ev, c.reason, c.turnSeconds, c.proj); got != c.want {
+				t.Fatalf("ShouldNotify(%q,%q,%d,%q) = %v, want %v", c.ev, c.reason, c.turnSeconds, c.proj, got, c.want)
+			}
+		})
+	}
+}

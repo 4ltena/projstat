@@ -3,7 +3,6 @@ package server
 import (
 	"encoding/json"
 	"io/fs"
-	"log"
 	"net/http"
 	"path/filepath"
 	"time"
@@ -42,19 +41,13 @@ func (s *Server) Handler() http.Handler {
 }
 
 func (s *Server) handleProjects(w http.ResponseWriter, r *http.Request) {
+	// summary_cmd is gone, so the enricher can never be configured and its cache
+	// is never worth loading or saving. The dependency itself is removed in a
+	// later step; keeping Build's signature untouched here confines this change
+	// to what dropping the setting requires.
 	cachePath := filepath.Join(s.root, "projstat", ".cache", "summaries.json")
-	e := enrich.New(s.cfg.Settings.SummaryCmd, cachePath)
-	if s.cfg.Settings.SummaryCmd != "" {
-		if err := e.Load(); err != nil {
-			log.Printf("enrich load: %v", err)
-		}
-	}
+	e := enrich.New("", cachePath)
 	projects := Build(s.cfg, s.root, e, time.Now().Unix())
-	if s.cfg.Settings.SummaryCmd != "" {
-		if err := e.Save(); err != nil {
-			log.Printf("enrich save: %v", err)
-		}
-	}
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	json.NewEncoder(w).Encode(projects)
 }

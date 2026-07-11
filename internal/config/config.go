@@ -11,8 +11,7 @@ import (
 )
 
 type Settings struct {
-	Port       int    `toml:"port"`
-	SummaryCmd string `toml:"summary_cmd"`
+	Port int `toml:"port"`
 }
 
 type Project struct {
@@ -124,4 +123,81 @@ func Save(cfg Config, tomlPath string) error {
 	}
 	defer f.Close()
 	return toml.NewEncoder(f).Encode(cfg)
+}
+
+// NotifyConfig lives in the state home, not in projects.toml: the hook process
+// runs from an arbitrary cwd and does not know the scan root.
+type NotifyConfig struct {
+	Enabled        bool     `toml:"enabled"`
+	Events         []string `toml:"events"`
+	MinTurnSeconds int      `toml:"min_turn_seconds"`
+	Mute           []string `toml:"mute"`
+	Sound          string   `toml:"sound"`
+	NotifyCmd      string   `toml:"notify_cmd"`
+	RetentionDays  int      `toml:"retention_days"`
+}
+
+type notifyFile struct {
+	Notify NotifyConfig `toml:"notify"`
+}
+
+// DefaultNotify returns the settings used when config.toml is absent.
+func DefaultNotify() NotifyConfig {
+	return NotifyConfig{
+		Enabled:        true,
+		Events:         []string{"Notification", "Stop", "StopFailure", "SessionEnd"},
+		MinTurnSeconds: 30,
+		Sound:          "Glass",
+		RetentionDays:  30,
+	}
+}
+
+// LoadNotify reads path, falling back to defaults on any failure. It never
+// returns an error: a broken config must not stop the hook from notifying.
+func LoadNotify(path string) NotifyConfig {
+	n := DefaultNotify()
+	var f notifyFile
+	f.Notify = n
+	if _, err := toml.DecodeFile(path, &f); err != nil {
+		return n
+	}
+	if len(f.Notify.Events) == 0 {
+		f.Notify.Events = n.Events
+	}
+	if f.Notify.RetentionDays <= 0 {
+		f.Notify.RetentionDays = n.RetentionDays
+	}
+	return f.Notify
+}
+
+// ShouldNotify decides whether this event earns a banner.
+func (n NotifyConfig) ShouldNotify(evName, reason string, turnSeconds int, proj string) bool {
+	if !n.Enabled {
+		return false
+	}
+	if !contains(n.Events, evName) {
+		return false
+	}
+	if contains(n.Mute, proj) {
+		return false
+	}
+	switch evName {
+	case "Stop":
+		// A confirmation question and a plan proposal both end in Stop. Only
+		// tell the user about turns they actually waited on.
+		return turnSeconds >= n.MinTurnSeconds
+	case "SessionEnd":
+		// /clear and /resume fire SessionEnd but the work continues.
+		return reason != "clear" && reason != "resume"
+	}
+	return true
+}
+
+func contains(list []string, s string) bool {
+	for _, v := range list {
+		if v == s {
+			return true
+		}
+	}
+	return false
 }
