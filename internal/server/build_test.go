@@ -6,7 +6,6 @@ import (
 	"testing"
 
 	"github.com/4ltena/projstat/internal/config"
-	"github.com/4ltena/projstat/internal/enrich"
 )
 
 func mkfile(t *testing.T, path, content string) {
@@ -31,8 +30,7 @@ func TestBuild_ClassifiesProjects(t *testing.T) {
 		{Path: "Idea", Name: "Idea"},
 		{Path: "Work", Name: "Work"},
 	}}
-	e := enrich.New("", filepath.Join(root, "cache.json"))
-	got := Build(cfg, root, e, 1_750_000_000)
+	got := Build(cfg, root, 1_750_000_000)
 
 	by := map[string]string{}
 	for _, p := range got {
@@ -52,8 +50,7 @@ func TestBuild_StageOverride(t *testing.T) {
 	cfg := config.Config{Projects: []config.Project{
 		{Path: "A", Name: "A", StageOverride: "done"},
 	}}
-	e := enrich.New("", filepath.Join(root, "cache.json"))
-	got := Build(cfg, root, e, 1_750_000_000)
+	got := Build(cfg, root, 1_750_000_000)
 	if got[0].Stage != "done" || got[0].SubStage != "⑥ 完成" || got[0].Confidence != "high" {
 		t.Fatalf("override should yield consistent done/⑥/high: %+v", got[0])
 	}
