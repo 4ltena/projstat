@@ -60,4 +60,9 @@ type Project struct {
 	Confidence Confidence `json:"confidence"`
 	Summary    string     `json:"summary"`
 	Signals    Signals    `json:"signals"`
+
+	// Live reports that a Claude Code session is currently open in this project.
+	// It is a decoration only: the event layer must never move Stage, SubStage
+	// or Confidence, which the scan layer alone owns.
+	Live bool `json:"live"`
 }

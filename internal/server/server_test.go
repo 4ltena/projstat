@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"testing"
 	"testing/fstest"
+	"time"
 
 	"github.com/4ltena/projstat/internal/config"
 	"github.com/4ltena/projstat/internal/model"
@@ -24,6 +25,9 @@ func TestAPIProjects(t *testing.T) {
 		t.Fatal(err)
 	}
 	srv := New(root, static, cfg, Meta{Version: "test"})
+	// The handler reads the cache and never scans. Start would prime it; this
+	// test drives the same refresh directly instead of racing a ticker.
+	srv.cache.refresh(cfg, root, time.Now().Unix(), true, 1)
 	ts := httptest.NewServer(srv.Handler())
 	defer ts.Close()
 

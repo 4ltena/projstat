@@ -3,6 +3,7 @@
 package main
 
 import (
+	"context"
 	"flag"
 	"fmt"
 	"log"
@@ -68,6 +69,12 @@ func main() {
 	meta := server.Meta{Version: version, Commit: commit, Date: date}
 	srv := server.New(root, web.Static, cfg, meta)
 	url := "http://" + addr
+
+	// The server never scans on a request. Start owns recomputation: it primes
+	// the cache, then ticks on stat fingerprints.
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go srv.Start(ctx)
 
 	if shouldOpenBrowser(noBrowser, os.Getenv("CI"), stdoutIsTTY()) {
 		go func() {
