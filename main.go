@@ -20,6 +20,16 @@ import (
 )
 
 func main() {
+	// Subcommands are dispatched before flag.Parse: the hook must never take
+	// the server's code path, and the server's flags are not the hook's.
+	if len(os.Args) > 1 {
+		switch os.Args[1] {
+		case "hook":
+			// Always exit 0. See runHook.
+			os.Exit(runHook(os.Args[2:], os.Stdin, os.Stderr))
+		}
+	}
+
 	var (
 		showVersion bool
 		rootFlag    string
