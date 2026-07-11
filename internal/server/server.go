@@ -2,11 +2,21 @@ package server
 
 import (
 	"encoding/json"
+	"fmt"
 	"io/fs"
+	"net"
 	"net/http"
+	"os"
+	"path/filepath"
+	"sync"
+	"time"
 
+	"github.com/4ltena/projstat/internal/broadcast"
 	"github.com/4ltena/projstat/internal/config"
+	"github.com/4ltena/projstat/internal/eventstore"
+	"github.com/4ltena/projstat/internal/hooksetup"
 	"github.com/4ltena/projstat/internal/model"
+	"github.com/4ltena/projstat/internal/session"
 )
 
 // Meta is the build/version info served at /api/meta.
@@ -16,27 +26,97 @@ type Meta struct {
 	Date    string `json:"date"`
 }
 
+// metaView is Meta plus the health of the event layer: how many log lines did
+// not parse, how many session cwds fell outside every configured project, and
+// whether the hook is installed at all. An empty board is ambiguous without
+// them — nothing running, or nothing wired up?
+type metaView struct {
+	Meta
+	Corrupt        int `json:"corrupt"`
+	Unmapped       int `json:"unmapped"`
+	HooksInstalled int `json:"hooksInstalled"`
+}
+
+// Options carries the machine-local state the server reads. The server never
+// writes any of it: the hook owns the event log, and settings.json belongs to
+// `projstat hooks install`.
+type Options struct {
+	EventsDir    string // JSONL segments written by the hook
+	Retention    int    // days of event log to keep
+	SettingsPath string // ~/.claude/settings.json, read only, to report hook status
+}
+
 type Server struct {
-	root     string
-	staticFS fs.FS
-	cfg      config.Config
-	meta     Meta
-	cache    *cache
+	root      string
+	staticFS  fs.FS
+	cfg       config.Config
+	meta      Meta
+	cache     *cache
+	hub       *broadcast.Hub
+	eventsDir string
+	retention int
+	settings  string
+
+	mu       sync.RWMutex
+	sessions []sessionView
+	corrupt  int
+	unmapped int
+	lastSig  string
+}
+
+// sessionView is a derived session plus the project it landed in. session.Session
+// is embedded, so the JSON stays flat.
+type sessionView struct {
+	session.Session
+	Project  string `json:"project"`
+	Name     string `json:"name"`
+	Category string `json:"category"`
 }
 
 // New builds a Server rooted at root, serving staticFS for non-API routes.
 // cfg is loaded once by the caller at startup; the server does not re-read or
 // regenerate projects.toml per request.
-func New(root string, staticFS fs.FS, cfg config.Config, meta Meta) *Server {
-	return &Server{root: root, staticFS: staticFS, cfg: cfg, meta: meta, cache: newCache()}
+func New(root string, staticFS fs.FS, cfg config.Config, meta Meta, opts Options) *Server {
+	return &Server{
+		root:      root,
+		staticFS:  staticFS,
+		cfg:       cfg,
+		meta:      meta,
+		cache:     newCache(),
+		hub:       broadcast.New(),
+		eventsDir: opts.EventsDir,
+		retention: opts.Retention,
+		settings:  opts.SettingsPath,
+		sessions:  []sessionView{},
+	}
 }
 
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/api/projects", s.handleProjects)
+	mux.HandleFunc("/api/sessions", s.handleSessions)
+	mux.HandleFunc("/api/stream", s.handleStream)
 	mux.HandleFunc("/api/meta", s.handleMeta)
 	mux.Handle("/", http.FileServer(http.FS(s.staticFS)))
-	return mux
+	return localOnly(mux)
+}
+
+// localOnly rejects requests whose Host is not loopback. projstat binds to
+// 127.0.0.1, but without this a page on any website could point a DNS name at
+// 127.0.0.1 and read the user's project list from the browser.
+func localOnly(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		host := r.Host
+		if h, _, err := net.SplitHostPort(host); err == nil {
+			host = h
+		}
+		switch host {
+		case "127.0.0.1", "localhost", "::1", "[::1]":
+			next.ServeHTTP(w, r)
+		default:
+			http.Error(w, "forbidden", http.StatusForbidden)
+		}
+	})
 }
 
 // Snapshot returns the cached projects. Request paths read the cache and never
@@ -50,15 +130,135 @@ func (s *Server) handleProjects(w http.ResponseWriter, r *http.Request) {
 	json.NewEncoder(w).Encode(s.cache.snapshot())
 }
 
-func (s *Server) handleMeta(w http.ResponseWriter, r *http.Request) {
+func (s *Server) handleSessions(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
-	json.NewEncoder(w).Encode(s.meta)
+	json.NewEncoder(w).Encode(s.sessionsSnapshot())
 }
 
-// publish notifies SSE subscribers that the snapshot moved. Task 13 wires the
-// broadcast hub; until then a refresh simply has no one to tell.
-func (s *Server) publish() {}
+func (s *Server) handleMeta(w http.ResponseWriter, r *http.Request) {
+	s.mu.RLock()
+	corrupt, unmapped := s.corrupt, s.unmapped
+	s.mu.RUnlock()
 
-// reloadSessions re-reads the event log and reports whether anything changed.
-// Task 13 wires the event layer; until then there is nothing to reload.
-func (s *Server) reloadSessions() bool { return false }
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	json.NewEncoder(w).Encode(metaView{
+		Meta:           s.meta,
+		Corrupt:        corrupt,
+		Unmapped:       unmapped,
+		HooksInstalled: s.hooksInstalled(),
+	})
+}
+
+// hooksInstalled counts our entries in settings.json. Read-only: installing and
+// uninstalling are the user's to run.
+func (s *Server) hooksInstalled() int {
+	if s.settings == "" {
+		return 0
+	}
+	b, err := os.ReadFile(s.settings)
+	if err != nil {
+		return 0
+	}
+	return hooksetup.Installed(b)
+}
+
+// sessionsSnapshot returns the derived sessions, never nil: the UI reads
+// .length off the array and a JSON null would break the board.
+func (s *Server) sessionsSnapshot() []sessionView {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.sessions == nil {
+		return []sessionView{}
+	}
+	return s.sessions
+}
+
+// reloadSessions re-reads the event log and folds it. It reports whether the
+// derived state actually changed, so an idle machine does not push SSE frames.
+func (s *Server) reloadSessions() bool {
+	evs, corrupt, err := eventstore.ReadAll(s.eventsDir)
+	if err != nil {
+		return false
+	}
+	derived := session.Derive(evs, time.Now().Unix())
+
+	views := make([]sessionView, 0, len(derived))
+	live := map[string]bool{}
+	unmapped := 0
+	for _, d := range derived {
+		pc, ok := config.ResolveProject(d.CWD, s.root, s.cfg.Projects)
+		if !ok {
+			unmapped++
+			continue
+		}
+		name := pc.Name
+		if name == "" {
+			name = filepath.Base(pc.Path)
+		}
+		views = append(views, sessionView{Session: d, Project: pc.Path, Name: name, Category: pc.Category})
+		live[pc.Path] = true
+	}
+
+	sig := fmt.Sprintf("%v|%d|%d", views, corrupt, unmapped)
+	s.mu.Lock()
+	changed := sig != s.lastSig
+	s.sessions, s.corrupt, s.unmapped, s.lastSig = views, corrupt, unmapped, sig
+	s.mu.Unlock()
+	if changed {
+		s.cache.setLive(live)
+	}
+	return changed
+}
+
+func (s *Server) snapshotJSON() []byte {
+	b, _ := json.Marshal(map[string]any{
+		"projects": s.cache.snapshot(),
+		"sessions": s.sessionsSnapshot(),
+	})
+	return b
+}
+
+func (s *Server) publish() { s.hub.Publish(s.snapshotJSON()) }
+
+func (s *Server) handleStream(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("Cache-Control", "no-cache")
+	w.Header().Set("Connection", "keep-alive")
+
+	ch, cancel := s.hub.Subscribe()
+	defer cancel()
+
+	rc := http.NewResponseController(w)
+	write := func(b []byte) bool {
+		if _, err := fmt.Fprintf(w, "data: %s\n\n", b); err != nil {
+			return false
+		}
+		return rc.Flush() == nil
+	}
+
+	// EventSource reconnects on its own. Without a snapshot on connect, every
+	// reconnect would leave the UI frozen on stale data until something moves.
+	if !write(s.snapshotJSON()) {
+		return
+	}
+
+	beat := time.NewTicker(20 * time.Second)
+	defer beat.Stop()
+	for {
+		select {
+		case <-r.Context().Done():
+			return
+		case b, ok := <-ch:
+			if !ok || !write(b) {
+				return
+			}
+		case <-beat.C:
+			if _, err := fmt.Fprint(w, ":\n\n"); err != nil {
+				return
+			}
+			if rc.Flush() != nil {
+				return
+			}
+		}
+	}
+}

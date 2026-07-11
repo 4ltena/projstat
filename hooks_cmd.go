@@ -233,9 +233,8 @@ func runPurge(args []string, stdout, stderr io.Writer) int {
 	return 0
 }
 
-// pruneEvents is called by the server at startup and hourly.
-//
-//nolint:unused // wired up by the server in a later task.
+// pruneEvents drops expired segments. main calls it before serving; the server
+// repeats it hourly for a dashboard that stays up for weeks.
 func pruneEvents(dir string, retentionDays int) {
 	if _, err := eventstore.Prune(dir, time.Now(), retentionDays); err != nil {
 		fmt.Fprintf(os.Stderr, "projstat: prune: %v\n", err)

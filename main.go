@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/4ltena/projstat/internal/config"
+	"github.com/4ltena/projstat/internal/paths"
 	"github.com/4ltena/projstat/internal/server"
 	"github.com/4ltena/projstat/web"
 )
@@ -66,12 +67,28 @@ func main() {
 			addr, err, cfg.Settings.Port)
 	}
 
+	// The event log lives outside the scan root: the hook runs from an arbitrary
+	// cwd and cannot know the root. A missing state home is not fatal — the board
+	// still classifies projects, it just shows no sessions.
+	eventsDir, retention := "", 0
+	if home, err := paths.StateHome(); err != nil {
+		log.Printf("projstat: cannot locate the state directory (%v); the session view will be empty", err)
+	} else {
+		eventsDir = paths.EventsDir(home)
+		retention = config.LoadNotify(paths.ConfigPath(home)).RetentionDays
+		pruneEvents(eventsDir, retention)
+	}
+
 	meta := server.Meta{Version: version, Commit: commit, Date: date}
-	srv := server.New(root, web.Static, cfg, meta)
+	srv := server.New(root, web.Static, cfg, meta, server.Options{
+		EventsDir:    eventsDir,
+		Retention:    retention,
+		SettingsPath: defaultSettingsPath(),
+	})
 	url := "http://" + addr
 
 	// The server never scans on a request. Start owns recomputation: it primes
-	// the cache, then ticks on stat fingerprints.
+	// the cache, then ticks on stat fingerprints and on the event log.
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	go srv.Start(ctx)
@@ -84,6 +101,8 @@ func main() {
 	}
 	fmt.Printf("projstat: %d projects configured. serving %s\n", len(cfg.Projects), url)
 
+	// No WriteTimeout: /api/stream is a long-lived SSE connection and any
+	// WriteTimeout would sever it. ReadHeaderTimeout is the one we want.
 	httpSrv := &http.Server{Handler: srv.Handler(), ReadHeaderTimeout: 10 * time.Second}
 	log.Fatal(httpSrv.Serve(ln))
 }

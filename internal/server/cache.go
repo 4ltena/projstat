@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/4ltena/projstat/internal/config"
+	"github.com/4ltena/projstat/internal/eventstore"
 	"github.com/4ltena/projstat/internal/model"
 )
 
@@ -156,9 +157,11 @@ func (s *Server) Start(ctx context.Context) {
 	fast := time.NewTicker(time.Second)
 	slow := time.NewTicker(30 * time.Second)
 	events := time.NewTicker(time.Second)
+	prune := time.NewTicker(time.Hour)
 	defer fast.Stop()
 	defer slow.Stop()
 	defer events.Stop()
+	defer prune.Stop()
 
 	for {
 		select {
@@ -175,6 +178,12 @@ func (s *Server) Start(ctx context.Context) {
 		case <-events.C:
 			if s.reloadSessions() {
 				s.publish()
+			}
+		case <-prune.C:
+			// main prunes once before serving. Without this the log would grow
+			// without bound on a dashboard left running for weeks.
+			if s.retention > 0 && s.eventsDir != "" {
+				_, _ = eventstore.Prune(s.eventsDir, time.Now(), s.retention)
 			}
 		}
 	}
