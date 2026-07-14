@@ -1,0 +1,405 @@
+package term
+
+import (
+	"crypto/rand"
+	"encoding/hex"
+	"errors"
+	"io"
+	"os"
+	"os/exec"
+	"sync"
+	"time"
+)
+
+var ErrTooMany = errors.New("term: too many open terminals")
+var ErrUnsupported = errors.New("term: not supported on this platform")
+
+// Options bounds what the terminal layer may consume. Every number here exists
+// to keep a long-running board from leaking processes or memory.
+type Options struct {
+	Max         int           // concurrent terminals; 0 -> 8
+	IdleTimeout time.Duration // no subscriber and no output for this long -> reap; 0 -> 60m
+	Scrollback  int           // bytes replayed on re-attach; 0 -> 64 KiB
+	Grace       time.Duration // SIGHUP -> SIGKILL delay; 0 -> 5s
+}
+
+func (o Options) withDefaults() Options {
+	if o.Max <= 0 {
+		o.Max = 8
+	}
+	if o.IdleTimeout <= 0 {
+		o.IdleTimeout = 60 * time.Minute
+	}
+	if o.Scrollback <= 0 {
+		o.Scrollback = 64 << 10
+	}
+	if o.Grace <= 0 {
+		o.Grace = 5 * time.Second
+	}
+	return o
+}
+
+// Spec describes a terminal to open. Dir is resolved by the server from the
+// project key; it never arrives from the browser.
+type Spec struct {
+	Project   string
+	Dir       string
+	Engine    Engine
+	SessionID string
+}
+
+// Info is the public view of a live terminal.
+type Info struct {
+	ID        string    `json:"id"`
+	Project   string    `json:"project"`
+	Engine    Engine    `json:"engine"`
+	SessionID string    `json:"sessionId"`
+	StartedAt time.Time `json:"startedAt"`
+	Attached  int       `json:"attached"`
+}
+
+type Manager struct {
+	opts Options
+
+	mu sync.Mutex
+	// starting counts the terminals whose pty is being started but which are
+	// not in terms yet. Without it two concurrent Opens both pass the Max check
+	// before either registers, and the limit is not a limit.
+	starting int
+	terms    map[string]*Term
+}
+
+func NewManager(opts Options) *Manager {
+	return &Manager{opts: opts.withDefaults(), terms: map[string]*Term{}}
+}
+
+// Supported reports whether this platform can open a PTY at all.
+func (m *Manager) Supported() bool { return ptySupported }
+
+func (m *Manager) Open(spec Spec) (*Term, error) {
+	if !ptySupported {
+		return nil, ErrUnsupported
+	}
+	argv, err := BuildArgv(Shell(), spec.Engine, spec.SessionID)
+	if err != nil {
+		return nil, err
+	}
+
+	// Reserve the slot before the fork, and hold the reservation until the term
+	// is registered.
+	m.mu.Lock()
+	if len(m.terms)+m.starting >= m.opts.Max {
+		m.mu.Unlock()
+		// Reject rather than evict. Killing someone's running agent to make room
+		// for a click is not a trade the user agreed to.
+		return nil, ErrTooMany
+	}
+	m.starting++
+	m.mu.Unlock()
+
+	f, cmd, err := startPTY(argv, spec.Dir, 120, 40)
+	if err != nil {
+		m.release()
+		return nil, err
+	}
+
+	t := &Term{
+		id:        newID(),
+		spec:      spec,
+		pty:       f,
+		cmd:       cmd,
+		grace:     m.opts.Grace,
+		ring:      newRing(m.opts.Scrollback),
+		subs:      map[int]chan []byte{},
+		done:      make(chan struct{}),
+		startedAt: time.Now(),
+		lastOut:   time.Now(),
+	}
+
+	// Register before the goroutines start. A child that dies immediately would
+	// otherwise have its drop() run before the insert, and the dead term would
+	// sit in the map for the life of the process.
+	m.mu.Lock()
+	m.starting--
+	m.terms[t.id] = t
+	m.mu.Unlock()
+
+	go t.pump()
+	go t.wait(func() { m.drop(t.id) })
+	return t, nil
+}
+
+func (m *Manager) release() {
+	m.mu.Lock()
+	m.starting--
+	m.mu.Unlock()
+}
+
+func (m *Manager) Get(id string) (*Term, bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	t, ok := m.terms[id]
+	return t, ok
+}
+
+func (m *Manager) List() []Info {
+	m.mu.Lock()
+	ts := make([]*Term, 0, len(m.terms))
+	for _, t := range m.terms {
+		ts = append(ts, t)
+	}
+	m.mu.Unlock()
+
+	// info() takes the term's own lock; take it outside the manager's lock so the
+	// two are never held together and cannot be ordered against each other.
+	out := make([]Info, 0, len(ts))
+	for _, t := range ts {
+		out = append(out, t.info())
+	}
+	return out
+}
+
+func (m *Manager) Close(id string) error {
+	m.mu.Lock()
+	t, ok := m.terms[id]
+	m.mu.Unlock()
+	if !ok {
+		return os.ErrNotExist
+	}
+	t.close()
+	return nil
+}
+
+// CloseAll terminates every terminal and waits for the children to die. The
+// server calls it on SIGINT/SIGTERM: a projstat that exits leaving orphaned
+// shells is a bug the user discovers weeks later in `ps`.
+func (m *Manager) CloseAll() {
+	m.mu.Lock()
+	ts := make([]*Term, 0, len(m.terms))
+	for _, t := range m.terms {
+		ts = append(ts, t)
+	}
+	m.mu.Unlock()
+
+	var wg sync.WaitGroup
+	for _, t := range ts {
+		wg.Add(1)
+		go func(t *Term) {
+			defer wg.Done()
+			t.close()
+			<-t.done
+		}(t)
+	}
+	wg.Wait()
+}
+
+// Reap closes the terminals with no subscriber and no output for IdleTimeout.
+// Called from the server's ticker.
+func (m *Manager) Reap(now time.Time) {
+	m.mu.Lock()
+	ts := make([]*Term, 0, len(m.terms))
+	for _, t := range m.terms {
+		ts = append(ts, t)
+	}
+	m.mu.Unlock()
+
+	for _, t := range ts {
+		if t.idleSince(now) > m.opts.IdleTimeout {
+			t.close()
+		}
+	}
+}
+
+func (m *Manager) drop(id string) {
+	m.mu.Lock()
+	delete(m.terms, id)
+	m.mu.Unlock()
+}
+
+func newID() string {
+	b := make([]byte, 12)
+	_, _ = rand.Read(b)
+	return hex.EncodeToString(b)
+}
+
+// Term is one live PTY plus its subscribers.
+type Term struct {
+	id    string
+	spec  Spec
+	pty   *os.File
+	cmd   *exec.Cmd
+	grace time.Duration
+
+	mu       sync.Mutex
+	ring     *ring
+	subs     map[int]chan []byte
+	nextSub  int
+	lastOut  time.Time
+	exitCode int
+	exited   bool
+	closed   bool
+
+	startedAt time.Time
+	done      chan struct{}
+}
+
+func (t *Term) ID() string            { return t.id }
+func (t *Term) Done() <-chan struct{} { return t.done }
+
+func (t *Term) Write(p []byte) (int, error) { return t.pty.Write(p) }
+
+func (t *Term) ExitCode() int {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.exitCode
+}
+
+func (t *Term) Resize(cols, rows uint16) error { return resizePTY(t.pty, cols, rows) }
+
+func (t *Term) pid() int {
+	if t.cmd == nil || t.cmd.Process == nil {
+		return -1
+	}
+	return t.cmd.Process.Pid
+}
+
+// Subscribe returns the scrollback plus a channel of subsequent output. The
+// backlog is what makes re-attaching after closing the tab feel continuous.
+//
+// The channel is buffered and lossy by design: a browser that stopped reading
+// must not wedge the PTY pump, which would in turn wedge the child process.
+//
+// It is always closed exactly once — by cancel, by the child exiting, or
+// immediately if the child is already gone.
+func (t *Term) Subscribe() ([]byte, <-chan []byte, func()) {
+	ch := make(chan []byte, 64)
+
+	t.mu.Lock()
+	backlog := t.ring.bytes()
+	if t.exited {
+		// The child is gone and wait() has already closed every subscriber. Nobody
+		// will ever close this one, so end the stream here.
+		t.mu.Unlock()
+		close(ch)
+		return backlog, ch, func() {}
+	}
+	id := t.nextSub
+	t.nextSub++
+	t.subs[id] = ch
+	t.mu.Unlock()
+
+	var once sync.Once
+	return backlog, ch, func() {
+		once.Do(func() {
+			t.mu.Lock()
+			if c, ok := t.subs[id]; ok {
+				delete(t.subs, id)
+				close(c)
+			}
+			t.mu.Unlock()
+		})
+	}
+}
+
+func (t *Term) pump() {
+	buf := make([]byte, 32<<10)
+	for {
+		n, err := t.pty.Read(buf)
+		if n > 0 {
+			b := append([]byte(nil), buf[:n]...)
+			t.mu.Lock()
+			t.ring.write(b)
+			t.lastOut = time.Now()
+			for _, ch := range t.subs {
+				select {
+				case ch <- b:
+				default: // slow subscriber: drop, never block the child
+				}
+			}
+			t.mu.Unlock()
+		}
+		if err != nil {
+			return // EIO on close is normal
+		}
+	}
+}
+
+func (t *Term) wait(onExit func()) {
+	err := t.cmd.Wait()
+	code := 0
+	var ee *exec.ExitError
+	if errors.As(err, &ee) {
+		code = ee.ExitCode()
+	} else if err != nil {
+		code = -1
+	}
+
+	t.mu.Lock()
+	t.exitCode = code
+	// exited is what stops close() from signalling a pid that has been reaped and
+	// may already belong to somebody else.
+	t.exited = true
+	for id, ch := range t.subs {
+		delete(t.subs, id)
+		close(ch)
+	}
+	t.mu.Unlock()
+
+	// Closing the pty ends pump's Read; only after that is no goroutine left
+	// holding this Term.
+	_ = t.pty.Close()
+	close(t.done)
+	onExit()
+}
+
+func (t *Term) close() {
+	t.mu.Lock()
+	if t.closed || t.exited {
+		t.mu.Unlock()
+		return
+	}
+	t.closed = true
+	pid := t.pid()
+	t.mu.Unlock()
+
+	// terminate blocks for up to grace; never hold the lock across it.
+	terminate(pid, t.grace, t.done)
+}
+
+func (t *Term) idleSince(now time.Time) time.Duration {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if len(t.subs) > 0 {
+		return 0
+	}
+	return now.Sub(t.lastOut)
+}
+
+func (t *Term) info() Info {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return Info{
+		ID: t.id, Project: t.spec.Project, Engine: t.spec.Engine,
+		SessionID: t.spec.SessionID, StartedAt: t.startedAt, Attached: len(t.subs),
+	}
+}
+
+// ring is a fixed-size scrollback. Its size is the memory bound of the terminal
+// layer: Max terminals x Scrollback bytes, and nothing else grows.
+type ring struct {
+	buf  []byte
+	size int
+}
+
+func newRing(size int) *ring { return &ring{size: size} }
+
+func (r *ring) write(b []byte) {
+	r.buf = append(r.buf, b...)
+	if len(r.buf) > r.size {
+		r.buf = append([]byte(nil), r.buf[len(r.buf)-r.size:]...)
+	}
+}
+
+func (r *ring) bytes() []byte { return append([]byte(nil), r.buf...) }
+
+var _ io.Writer = (*Term)(nil)
