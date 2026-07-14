@@ -5,6 +5,41 @@ import (
 	"testing"
 )
 
+// 位置パラメータ渡しはシェルの再解釈を防ぐが、プログラム自身の再解釈は防がない。
+// `claude --resume [value]` は値が省略可能なフラグなので、ダッシュで始まる引数は
+// 値ではなく新しいフラグとして読まれる。ID に "--dangerously-skip-permissions" を
+// 入れられれば、それがそのままオプションとして claude に届く。codex resume も同じ。
+func TestValidIDRejectsAnIDThatWouldArriveAsAFlag(t *testing.T) {
+	for _, id := range []string{
+		"--dangerously-skip-permissions",
+		"-p",
+		"--print",
+		"-",
+	} {
+		if ValidID(id) {
+			t.Errorf("ValidID(%q) = true; it would reach claude as an option, not as a session id", id)
+		}
+		if _, err := BuildArgv("/bin/zsh", EngineClaude, id); err != ErrBadID {
+			t.Errorf("BuildArgv(%q) err = %v, want ErrBadID", id, err)
+		}
+	}
+}
+
+// ダッシュを含むのは構わない。UUID がそうであるように、先頭でなければよい。
+func TestValidIDAcceptsAUUID(t *testing.T) {
+	if !ValidID("2003e3ad-95fe-41cf-9eca-e16ca572bc8b") {
+		t.Error("a real session id was rejected")
+	}
+}
+
+// Go の `$` は行末ではなく文末である（m フラグが無い限り）。改行付きの ID が
+// 検証をすり抜けてシェルへ届くことはない。
+func TestValidIDRejectsATrailingNewline(t *testing.T) {
+	if ValidID("2003e3ad\n") {
+		t.Error("an id with a trailing newline passed validation")
+	}
+}
+
 func TestBuildArgvPassesTheIDAsAPositionalParameter(t *testing.T) {
 	// シェルのメタ文字を含む ID。文字列連結で組み立てていれば、ここで rm が走る形になる。
 	evil := `x"; rm -rf ~; echo "`

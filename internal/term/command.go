@@ -25,7 +25,18 @@ var (
 
 // idRe is the second line of defence. The first is that the ID arrives as a
 // positional parameter and is never interpolated into the script.
-var idRe = regexp.MustCompile(`^[A-Za-z0-9._-]{1,128}$`)
+//
+// The leading character may not be a dash, and that rule carries its own weight.
+// Passing the ID as "$1" stops the *shell* from reparsing it, but it does not
+// stop the *program* from doing so: `claude --resume [value]` takes an optional
+// value, so an argument that begins with a dash is read as a new flag rather
+// than as the flag's value. An ID of "--dangerously-skip-permissions" would
+// therefore arrive as exactly that option. `codex resume` parses the same way.
+// Real session IDs are UUIDs and never begin with a dash, so nothing is lost.
+//
+// Go's `$` is end-of-text, not end-of-line, so an ID ending in a newline cannot
+// slip through — but only because the m flag is off. Do not add it.
+var idRe = regexp.MustCompile(`^[A-Za-z0-9._][A-Za-z0-9._-]{0,127}$`)
 
 func ValidID(id string) bool { return idRe.MatchString(id) }
 
