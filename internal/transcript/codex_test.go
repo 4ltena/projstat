@@ -12,6 +12,39 @@ const codexUserRollout = `{"timestamp":"2026-07-14T04:14:33.000Z","type":"sessio
 {"timestamp":"2026-07-14T04:14:34.000Z","type":"event_msg","payload":{"type":"user_message","message":"Cactus Needle を活用できるものはないか"}}
 `
 
+// Codex を駆動しているのが人間とは限らない。codex プラグインは Claude Code から
+// スレッドを起こし（originator="Claude Code"）、スクリプトは codex_exec で起こす。
+// 実機ではそれらが人間のスレッドの3倍あり、先頭のメッセージは誰も尋ねていない
+// タスク指示文である。
+func TestParseCodexDropsNonTUIOriginators(t *testing.T) {
+	for _, orig := range []string{"Claude Code", "codex_exec"} {
+		t.Run(orig, func(t *testing.T) {
+			p := filepath.Join(t.TempDir(), "rollout-x.jsonl")
+			writeFile(t, p, `{"type":"session_meta","payload":{"id":"019f","cwd":"/x","originator":"`+orig+`","thread_source":"user"}}
+{"type":"event_msg","payload":{"type":"user_message","message":"<task> Run a stop-gate review"}}
+`)
+			if _, ok := parseCodex(p); ok {
+				t.Errorf("an originator=%q thread was indexed; it is a program's thread, not a human's", orig)
+			}
+		})
+	}
+}
+
+// originator の無い古い rollout は残す（parseClaude が entrypoint 無しを残すのと同じ理由）。
+func TestParseCodexKeepsRolloutWithNoOriginator(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "rollout-old.jsonl")
+	writeFile(t, p, `{"type":"session_meta","payload":{"id":"019f","cwd":"/x","thread_source":"user"}}
+{"type":"event_msg","payload":{"type":"user_message","message":"古い rollout"}}
+`)
+	s, ok := parseCodex(p)
+	if !ok {
+		t.Fatal("a rollout predating the originator field was dropped")
+	}
+	if s.Title != "古い rollout" {
+		t.Errorf("Title = %q", s.Title)
+	}
+}
+
 func TestParseCodexUserThread(t *testing.T) {
 	dir := t.TempDir()
 	p := filepath.Join(dir, "sessions", "2026", "07", "14",

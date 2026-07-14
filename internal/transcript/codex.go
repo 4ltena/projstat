@@ -22,15 +22,25 @@ type codexRecord struct {
 		SessionID    string `json:"session_id"`
 		Cwd          string `json:"cwd"`
 		ThreadSource string `json:"thread_source"`
+		Originator   string `json:"originator"`
 		Message      string `json:"message"`
 	} `json:"payload"`
 }
 
+// codexTUI is the originator of a session a human started in the Codex TUI.
+//
+// Everything else is a program driving Codex: `Claude Code` marks the threads
+// the codex plugin spawns from a Claude session, and `codex_exec` marks
+// scripted runs. On this machine those outnumber the human's own threads three
+// to one, and their first message is a task prompt, not a question anyone asked.
+// This is the Codex-side twin of the entrypoint filter in parseClaude.
+const codexTUI = "codex-tui"
+
 // parseCodex reads one ~/.codex/sessions/YYYY/MM/DD/rollout-*.jsonl.
 //
-// Subagent threads are dropped. On this machine they outnumber human threads
-// several to one: they are Codex's own children, and a board full of them is
-// noise. thread_source == "user" is the only thing a human started.
+// Two filters keep the board human. Subagent threads (thread_source) are Codex's
+// own children; non-TUI originators are other programs' children. Neither is a
+// conversation anyone would want to resume.
 //
 // The resume ID is payload.id, not payload.session_id — in a fork or a subagent
 // the latter points at the parent.
@@ -45,6 +55,12 @@ func parseCodex(path string) (Session, bool) {
 		return Session{}, false
 	}
 	if meta.Payload.ThreadSource == "subagent" {
+		return Session{}, false
+	}
+	// An absent originator predates the field: keep it, as parseClaude keeps a
+	// transcript with no entrypoint. Hiding a human's conversation is the worse
+	// failure of the two.
+	if o := meta.Payload.Originator; o != "" && o != codexTUI {
 		return Session{}, false
 	}
 	if meta.Payload.ID == "" || meta.Payload.Cwd == "" {

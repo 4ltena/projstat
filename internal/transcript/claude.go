@@ -14,12 +14,38 @@ import (
 const claudeHead = 48
 
 type claudeRecord struct {
-	Type      string `json:"type"`
-	Cwd       string `json:"cwd"`
-	Timestamp string `json:"timestamp"`
-	Message   struct {
+	Type       string `json:"type"`
+	Cwd        string `json:"cwd"`
+	Timestamp  string `json:"timestamp"`
+	Entrypoint string `json:"entrypoint"`
+	Message    struct {
 		Content json.RawMessage `json:"content"`
 	} `json:"message"`
+}
+
+// interactiveEntrypoint reports whether a transcript belongs to a conversation a
+// human started, as opposed to one the SDK spawned.
+//
+// This is the Claude-side counterpart of dropping Codex's subagent rollouts, and
+// on a real machine it is not a nicety: of 1813 transcripts under one projects
+// root, 1507 came from `sdk-py` and `sdk-cli` — hook invocations, review agents,
+// task implementers. Left in, they bury the human's own conversations under
+// hundreds of rows reading "Review this change for security vulnerabilities".
+//
+// `isSidechain` is the field that looks like it should say this, and it is
+// useless: no transcript on the machine ever sets it true. Subagents get their
+// own files and their own session IDs, and the only thing that distinguishes
+// them is how the session was entered.
+//
+// An absent entrypoint keeps the session. Old transcripts predate the field, and
+// hiding a human's conversation is the worse failure of the two.
+func interactiveEntrypoint(e string) bool {
+	switch e {
+	case "", "cli", "claude-desktop":
+		return true
+	default:
+		return false
+	}
 }
 
 // parseClaude reads one ~/.claude/projects/<slug>/<id>.jsonl.
@@ -43,6 +69,9 @@ func parseClaude(path string) (Session, bool) {
 		var r claudeRecord
 		if json.Unmarshal(l, &r) != nil {
 			continue
+		}
+		if r.Entrypoint != "" && !interactiveEntrypoint(r.Entrypoint) {
+			return Session{}, false
 		}
 		if s.Cwd == "" && r.Cwd != "" {
 			s.Cwd = r.Cwd
@@ -92,12 +121,33 @@ func claudeText(raw json.RawMessage) string {
 	return ""
 }
 
-// claudeSessions indexes every transcript under claudeHome/projects.
+// IsTopLevelTranscript reports whether p is a conversation's own transcript,
+// rather than one belonging to an agent that conversation spawned.
+//
+// The layout is `<projects>/<slug>/<session-id>.jsonl` for a conversation and
+// `<projects>/<slug>/<session-id>/subagents/agent-<id>.jsonl` for each agent it
+// spawned. Only the depth tells them apart, and the difference is not marginal:
+// of 5275 transcripts on this machine, 3264 are subagents. Recursing blindly
+// buries every real conversation under the agents it spawned — including, while
+// this very feature was being built, its own implementers and reviewers.
+func IsTopLevelTranscript(projectsRoot, p string) bool {
+	rel, err := filepath.Rel(projectsRoot, p)
+	if err != nil {
+		return false
+	}
+	// exactly <slug>/<file>.jsonl — one separator, no deeper nesting
+	return len(strings.Split(filepath.ToSlash(rel), "/")) == 2
+}
+
+// claudeSessions indexes every conversation under claudeHome/projects.
 func claudeSessions(claudeHome string) []Session {
 	root := filepath.Join(claudeHome, "projects")
 	var out []Session
 	_ = filepath.WalkDir(root, func(p string, d os.DirEntry, err error) error {
 		if err != nil || d.IsDir() || !strings.HasSuffix(p, ".jsonl") {
+			return nil
+		}
+		if !IsTopLevelTranscript(root, p) {
 			return nil
 		}
 		if s, ok := parseClaude(p); ok {
