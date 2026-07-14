@@ -9,26 +9,6 @@ import (
 	"github.com/4ltena/projstat/internal/config"
 )
 
-func TestCountMentionsRespectsSegmentBoundaries(t *testing.T) {
-	// "web" と "web-app" が両方設定されている状況。素朴な部分文字列カウントだと
-	// web-app への言及が web にも点を入れてしまう。
-	b := []byte(`read /r/web-app/main.go and /r/web-app/go.mod, then /r/web/index.html`)
-
-	if got := CountMentions(b, "/r/web"); got != 1 {
-		t.Errorf(`CountMentions(_, "/r/web") = %d, want 1 (web-app must not count for web)`, got)
-	}
-	if got := CountMentions(b, "/r/web-app"); got != 2 {
-		t.Errorf(`CountMentions(_, "/r/web-app") = %d, want 2`, got)
-	}
-}
-
-func TestCountMentionsCountsATrailingPathAtEndOfToken(t *testing.T) {
-	b := []byte(`cd /r/web && ls; cat "/r/web"`)
-	if got := CountMentions(b, "/r/web"); got != 2 {
-		t.Errorf("= %d, want 2 (a path may end at a space or a quote, not only at a slash)", got)
-	}
-}
-
 func TestInferPicksTheProjectTheSessionWorkedOn(t *testing.T) {
 	projects := []config.Project{
 		{Path: "tools/projstat", Name: "projstat"},
@@ -132,6 +112,65 @@ func TestInferDropsAProjectMerelyNameDropped(t *testing.T) {
 	got := Infer(b, "/r", projects)
 	if len(got) != 1 || got[0] != "big" {
 		t.Errorf("Infer = %v, want [big] — a passing mention is not participation", got)
+	}
+}
+
+func TestInferFollowsARenamedProjectMentionedInTheBody(t *testing.T) {
+	// 当時の会話は projstat を <root>/projstat に作った。その後カテゴリ再編で
+	// <root>/tools/projstat に移った。本文には旧パスしか出てこない。
+	root := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, "tools", "projstat"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	projects := []config.Project{{Path: "tools/projstat", Name: "projstat"}}
+
+	old := filepath.Join(root, "projstat") // 現在は存在しない
+	b := []byte(strings.Repeat(filepath.Join(old, "main.go")+"\n", 5))
+
+	got := Infer(b, root, projects)
+	if len(got) != 1 || got[0] != "tools/projstat" {
+		t.Fatalf("Infer = %v, want [tools/projstat] — the old path names the project that moved there", got)
+	}
+}
+
+func TestInferRespectsSegmentBoundariesForRenamedMentions(t *testing.T) {
+	// web と web-app が両方設定・実在する状況。web-app への言及は web に点を入れてはならない
+	// — CountMentions が担っていた境界規則は、書き換え後も生き残っていなければならない。
+	root := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, "web"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(root, "web-app"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	projects := []config.Project{{Path: "web"}, {Path: "web-app"}}
+
+	b := []byte(strings.Repeat(filepath.Join(root, "web-app", "x.go")+"\n", 5))
+
+	got := Infer(b, root, projects)
+	if len(got) != 1 || got[0] != "web-app" {
+		t.Fatalf("Infer = %v, want [web-app] — a mention of web-app must never score for web", got)
+	}
+}
+
+func TestInferIgnoresAMentionedPathThatStillExistsButIsUnconfigured(t *testing.T) {
+	// scratch/portfolio は実在するが設定には無い。web/portfolio へのリネームでは
+	// ない — 何も移動していないディレクトリを、名前が似ているからと言って
+	// web/portfolio の得点にしてはならない。
+	root := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, "web", "portfolio"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(root, "scratch", "portfolio"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	projects := []config.Project{{Path: "web/portfolio", Name: "portfolio"}}
+
+	b := []byte(strings.Repeat(filepath.Join(root, "scratch", "portfolio", "notes.txt")+"\n", 5))
+
+	got := Infer(b, root, projects)
+	if len(got) != 0 {
+		t.Errorf("Infer = %v, want none — scratch/portfolio exists on disk; nothing was renamed", got)
 	}
 }
 
