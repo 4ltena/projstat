@@ -25,8 +25,10 @@ import (
 // parse and well under what we must not.
 const maxLineBytes = 256 << 10 // 256 KiB
 
-// readBufBytes sizes the read buffer. Holding it equal to maxLineBytes means a
-// keepable line is normally assembled from one or two chunks.
+// readBufBytes sizes the reader's buffer. It is deliberately smaller than
+// maxLineBytes: readLine already stitches a line across chunks, so the buffer
+// only has to be large enough that the common record (a few KiB) arrives whole,
+// not large enough to hold the largest record we are willing to keep.
 const readBufBytes = 64 << 10
 
 // head returns up to maxLines lines from path, plus the file's mtime.
