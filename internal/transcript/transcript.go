@@ -39,26 +39,50 @@ type Session struct {
 // content; it is shown, never stored.
 const TitleMax = 120
 
+const (
+	reminderOpen  = "<system-reminder>"
+	reminderClose = "</system-reminder>"
+)
+
 // clip folds whitespace and truncates to TitleMax runes. It also strips the
 // <system-reminder> blocks the harness injects into the user's turn: they are
 // not what the human typed, and a title made of them tells you nothing.
 func clip(s string) string {
-	for {
-		i := strings.Index(s, "<system-reminder>")
-		if i < 0 {
-			break
-		}
-		j := strings.Index(s[i:], "</system-reminder>")
-		if j < 0 {
-			s = s[:i]
-			break
-		}
-		s = s[:i] + s[i+j+len("</system-reminder>"):]
-	}
+	s = stripReminders(s)
 	s = strings.Join(strings.Fields(s), " ")
 	r := []rune(s)
 	if len(r) > TitleMax {
 		return string(r[:TitleMax]) + "…"
+	}
+	return s
+}
+
+// stripReminders removes every <system-reminder> block, innermost first.
+//
+// Pairing each opening tag with the *first* closing tag after it is wrong when
+// the blocks nest: the outer open matches the inner close, and the inner body
+// plus a bare closing tag survive into the title — leaking exactly the harness
+// text this function exists to remove. Collapsing the innermost pair on each
+// pass makes nesting depth irrelevant.
+//
+// An opening tag with no closing tag truncates the rest: the block is
+// unterminated, so everything after it is reminder text.
+func stripReminders(s string) string {
+	for {
+		end := strings.Index(s, reminderClose)
+		if end < 0 {
+			break
+		}
+		start := strings.LastIndex(s[:end], reminderOpen)
+		if start < 0 {
+			// A closing tag with no opening tag: drop the tag, keep the text.
+			s = s[:end] + s[end+len(reminderClose):]
+			continue
+		}
+		s = s[:start] + s[end+len(reminderClose):]
+	}
+	if i := strings.Index(s, reminderOpen); i >= 0 {
+		return s[:i]
 	}
 	return s
 }
