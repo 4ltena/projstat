@@ -33,6 +33,8 @@ func main() {
 			os.Exit(runHooks(os.Args[2:], os.Stdout, os.Stderr))
 		case "purge":
 			os.Exit(runPurge(os.Args[2:], os.Stdout, os.Stderr))
+		case "sessions":
+			os.Exit(runSessions(os.Args[2:], os.Stdout, os.Stderr))
 		}
 	}
 
