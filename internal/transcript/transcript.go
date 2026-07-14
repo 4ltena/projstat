@@ -6,7 +6,10 @@
 // and reading is a different act from recording.
 package transcript
 
-import "time"
+import (
+	"strings"
+	"time"
+)
 
 // Engine names the CLI that produced a transcript.
 type Engine string
@@ -35,3 +38,27 @@ type Session struct {
 // TitleMax bounds how much of a prompt we surface. The title is conversation
 // content; it is shown, never stored.
 const TitleMax = 120
+
+// clip folds whitespace and truncates to TitleMax runes. It also strips the
+// <system-reminder> blocks the harness injects into the user's turn: they are
+// not what the human typed, and a title made of them tells you nothing.
+func clip(s string) string {
+	for {
+		i := strings.Index(s, "<system-reminder>")
+		if i < 0 {
+			break
+		}
+		j := strings.Index(s[i:], "</system-reminder>")
+		if j < 0 {
+			s = s[:i]
+			break
+		}
+		s = s[:i] + s[i+j+len("</system-reminder>"):]
+	}
+	s = strings.Join(strings.Fields(s), " ")
+	r := []rune(s)
+	if len(r) > TitleMax {
+		return string(r[:TitleMax]) + "…"
+	}
+	return s
+}
