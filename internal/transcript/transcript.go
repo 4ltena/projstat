@@ -26,6 +26,19 @@ const (
 	EngineCodex  Engine = "codex"
 )
 
+// Attribution records how a session was mapped to a project.
+type Attribution string
+
+const (
+	// AttrCwd: the session's own working directory lies inside the project.
+	// This is the only mapping that cannot be wrong.
+	AttrCwd Attribution = "cwd"
+	// AttrInferred: the session was opened somewhere else — in practice at the
+	// projects root — and was attributed to the project whose files it worked
+	// on. It is a guess, and the board must say so.
+	AttrInferred Attribution = "inferred"
+)
+
 // Session is one conversation on disk.
 //
 // File is deliberately absent from the JSON: the browser has no need for a
@@ -38,6 +51,9 @@ type Session struct {
 	Title     string    `json:"title"`
 	StartedAt time.Time `json:"startedAt"`
 	UpdatedAt time.Time `json:"updatedAt"`
+
+	Project string      `json:"project"` // config.Project.Path, or "" if unmapped
+	Attr    Attribution `json:"attr"`
 
 	File string `json:"-"`
 }
@@ -115,11 +131,12 @@ type Index struct {
 	claudeHome string
 	codexHome  string
 
-	mu       sync.RWMutex
-	sessions map[string]Session // keyed by file path
-	stamps   map[string]string  // file path -> "mtime:size"
-	unmapped int
-	reads    int // test-only counter: how many files were actually parsed. Guarded by mu like the rest of the index.
+	mu         sync.RWMutex
+	sessions   map[string]Session // keyed by file path
+	stamps     map[string]string  // file path -> "mtime:size"
+	projectsFP string             // fingerprint of the projects list used for the last attribution pass
+	unmapped   int
+	reads      int // test-only counter: how many files were actually parsed. Guarded by mu like the rest of the index.
 }
 
 func New(claudeHome, codexHome string) *Index {
@@ -149,14 +166,61 @@ func DefaultHomes() (claudeHome, codexHome string) {
 	return claudeHome, codexHome
 }
 
-// Refresh rescans both engines. Files that vanished are dropped from the index.
-func (ix *Index) Refresh() {
+// projectsFingerprint identifies a projects list well enough to detect that it
+// changed. Concatenating the paths is enough: a rename, an add or a remove all
+// change the joined string.
+func projectsFingerprint(projects []config.Project) string {
+	paths := make([]string, len(projects))
+	for i, p := range projects {
+		paths[i] = p.Path
+	}
+	return strings.Join(paths, "\x00")
+}
+
+// attribute fills s.Project and s.Attr. A cwd inside a configured project wins
+// outright — that is a fact, not a guess. Otherwise, for sessions whose cwd
+// resolves nowhere (in practice: opened at the projects root), it falls back
+// to Infer over the transcript's own text.
+func attribute(s Session, root string, projects []config.Project) Session {
+	s.Project, s.Attr = "", ""
+	if pc, ok := config.ResolveProject(s.Cwd, root, projects); ok {
+		s.Project, s.Attr = pc.Path, AttrCwd
+		return s
+	}
+	b, err := readCapped(s.File, InferMaxBytes)
+	if err != nil {
+		return s // Project stays ""
+	}
+	if key, _ := Infer(b, root, projects); key != "" {
+		s.Project, s.Attr = key, AttrInferred
+	}
+	return s
+}
+
+// Refresh rescans both engines and re-attributes every session.
+//
+// root and projects are taken per call rather than held on the Index: the
+// server owns the config, and an index that cached a stale project list would
+// file sessions under directories the user had already renamed.
+//
+// Files that vanished are dropped from the index. A cache hit (same mtime and
+// size) skips re-parsing, but is still re-attributed when the projects list
+// itself has changed since the last call — a project added to projects.toml
+// must not wait for a restart to pick up the sessions that already mention it.
+func (ix *Index) Refresh(root string, projects []config.Project) {
+	fp := projectsFingerprint(projects)
+
+	ix.mu.RLock()
+	reattributeAll := fp != ix.projectsFP
+	ix.mu.RUnlock()
+
 	found := map[string]Session{}
 	stamps := map[string]string{}
+	unmapped := 0
 
-	walk := func(root string, parse func(string) (Session, bool), match func(root, p string) bool) {
-		_ = filepath.WalkDir(root, func(p string, d os.DirEntry, err error) error {
-			if err != nil || d.IsDir() || !match(root, p) {
+	walk := func(base string, parse func(string) (Session, bool), match func(base, p string) bool) {
+		_ = filepath.WalkDir(base, func(p string, d os.DirEntry, err error) error {
+			if err != nil || d.IsDir() || !match(base, p) {
 				return nil
 			}
 			fi, err := d.Info()
@@ -171,15 +235,25 @@ func (ix *Index) Refresh() {
 			sameStamp := ix.stamps[p] == stamp
 			ix.mu.RUnlock()
 
-			if hadOld && sameStamp {
-				found[p] = old
-				return nil
+			var s Session
+			switch {
+			case hadOld && sameStamp && !reattributeAll:
+				s = old
+			case hadOld && sameStamp:
+				s = attribute(old, root, projects)
+			default:
+				ix.mu.Lock()
+				ix.reads++
+				ix.mu.Unlock()
+				parsed, ok := parse(p)
+				if !ok {
+					return nil
+				}
+				s = attribute(parsed, root, projects)
 			}
-			ix.mu.Lock()
-			ix.reads++
-			ix.mu.Unlock()
-			if s, ok := parse(p); ok {
-				found[p] = s
+			found[p] = s
+			if s.Project == "" {
+				unmapped++
 			}
 			return nil
 		})
@@ -188,8 +262,8 @@ func (ix *Index) Refresh() {
 	// A Claude transcript counts only at the top level: an agent a conversation
 	// spawned writes to <slug>/<session-id>/subagents/, and those are not
 	// conversations anyone resumes. See IsTopLevelTranscript.
-	walk(filepath.Join(ix.claudeHome, "projects"), parseClaude, func(root, p string) bool {
-		return strings.HasSuffix(p, ".jsonl") && IsTopLevelTranscript(root, p)
+	walk(filepath.Join(ix.claudeHome, "projects"), parseClaude, func(base, p string) bool {
+		return strings.HasSuffix(p, ".jsonl") && IsTopLevelTranscript(base, p)
 	})
 	walk(filepath.Join(ix.codexHome, "sessions"), parseCodex, func(_, p string) bool {
 		b := filepath.Base(p)
@@ -197,15 +271,17 @@ func (ix *Index) Refresh() {
 	})
 
 	ix.mu.Lock()
-	ix.sessions, ix.stamps = found, stamps
+	ix.sessions, ix.stamps, ix.projectsFP = found, stamps, fp
+	ix.unmapped = unmapped
 	ix.mu.Unlock()
 }
 
 // ByProject groups the index by configured project, newest first.
 //
-// The mapping goes through config.ResolveProject — the same resolver the event
-// layer uses. It matches on path-segment boundaries, so a cwd inside a
-// subdirectory lands in the project above it and "foo" never matches "foobar".
+// The grouping is a plain read of each Session's own Project field — Refresh
+// has already resolved it, by cwd or by inference, against root and projects.
+// root and projects are accepted so a caller can pass the same config it gave
+// the last Refresh; ByProject itself does not re-resolve anything.
 func (ix *Index) ByProject(root string, projects []config.Project) map[string][]Session {
 	ix.mu.RLock()
 	all := make([]Session, 0, len(ix.sessions))
@@ -215,14 +291,11 @@ func (ix *Index) ByProject(root string, projects []config.Project) map[string][]
 	ix.mu.RUnlock()
 
 	out := map[string][]Session{}
-	unmapped := 0
 	for _, s := range all {
-		pc, ok := config.ResolveProject(s.Cwd, root, projects)
-		if !ok {
-			unmapped++
+		if s.Project == "" {
 			continue
 		}
-		out[pc.Path] = append(out[pc.Path], s)
+		out[s.Project] = append(out[s.Project], s)
 	}
 	for k := range out {
 		v := out[k]
@@ -234,10 +307,6 @@ func (ix *Index) ByProject(root string, projects []config.Project) map[string][]
 		})
 		out[k] = v
 	}
-
-	ix.mu.Lock()
-	ix.unmapped = unmapped
-	ix.mu.Unlock()
 	return out
 }
 

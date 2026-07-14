@@ -2,6 +2,7 @@ package transcript
 
 import (
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/4ltena/projstat/internal/config"
@@ -33,7 +34,7 @@ func TestByProjectMapsViaCwdAndSortsNewestFirst(t *testing.T) {
 		`{"type":"user","cwd":"/tmp/nowhere","message":{"content":"どこにも属さない"}}`+"\n")
 
 	idx := New(claude, codex)
-	idx.Refresh()
+	idx.Refresh(root, projects)
 	got := idx.ByProject(root, projects)
 
 	if n := len(got["tools/projstat"]); n != 2 {
@@ -58,7 +59,7 @@ func TestByProjectResolvesSubdirectoryCwd(t *testing.T) {
 		`{"type":"user","cwd":"`+sub+`","message":{"content":"サブディレクトリで開いた"}}`+"\n")
 
 	idx := New(claude, t.TempDir())
-	idx.Refresh()
+	idx.Refresh(root, projects)
 	got := idx.ByProject(root, projects)
 	if len(got["tools/projstat"]) != 1 {
 		t.Error("a session opened in a subdirectory belongs to the project above it")
@@ -66,16 +67,98 @@ func TestByProjectResolvesSubdirectoryCwd(t *testing.T) {
 }
 
 func TestRefreshRereadsOnlyChangedFiles(t *testing.T) {
+	root := t.TempDir()
 	claude := t.TempDir()
 	p := filepath.Join(claude, "projects", "-s", "x.jsonl")
 	writeFile(t, p, `{"type":"user","cwd":"/x","message":{"content":"一回目"}}`+"\n")
 
 	idx := New(claude, t.TempDir())
-	idx.Refresh()
+	idx.Refresh(root, nil)
 	first := idx.reads
 
-	idx.Refresh()
+	idx.Refresh(root, nil)
 	if idx.reads != first {
 		t.Errorf("reads went %d -> %d: an unchanged file must not be re-read", first, idx.reads)
+	}
+}
+
+func TestRefreshAttributesARootSessionByTheFilesItTouched(t *testing.T) {
+	root := t.TempDir()
+	claude := t.TempDir()
+	projects := []config.Project{{Path: "tools/projstat", Name: "projstat"}}
+
+	// ルートで開かれた対話。cwd はどのプロジェクトにも解決しない。
+	// だが中身は tools/projstat のファイルばかり触っている。
+	proj := filepath.Join(root, "tools", "projstat")
+	body := `{"type":"user","entrypoint":"cli","cwd":"` + root + `","message":{"content":"projstat を直す"}}` + "\n" +
+		strings.Repeat(`{"type":"assistant","cwd":"`+root+`","message":{"content":[{"type":"tool_use","input":{"file_path":"`+proj+`/internal/term/pty.go"}}]}}`+"\n", 5)
+	writeFile(t, filepath.Join(claude, "projects", "-slug", "sess.jsonl"), body)
+
+	idx := New(claude, t.TempDir())
+	idx.Refresh(root, projects)
+	got := idx.ByProject(root, projects)
+
+	ss := got["tools/projstat"]
+	if len(ss) != 1 {
+		t.Fatalf("len = %d, want 1 — a root session that worked on the project belongs to it", len(ss))
+	}
+	if ss[0].Attr != AttrInferred {
+		t.Errorf("Attr = %q, want inferred — the board must not present a guess as a fact", ss[0].Attr)
+	}
+	if idx.Unmapped() != 0 {
+		t.Errorf("Unmapped = %d, want 0", idx.Unmapped())
+	}
+}
+
+func TestRefreshPrefersTheCwdOverInference(t *testing.T) {
+	root := t.TempDir()
+	claude := t.TempDir()
+	projects := []config.Project{
+		{Path: "tools/projstat", Name: "projstat"},
+		{Path: "products/nodia", Name: "nodia"},
+	}
+	// cwd は projstat。中身は nodia の話ばかり。cwd が勝たなければならない:
+	// 実際にそこで開かれたという事実は、言及の数より強い。
+	inProj := filepath.Join(root, "tools", "projstat")
+	other := filepath.Join(root, "products", "nodia")
+	body := `{"type":"user","entrypoint":"cli","cwd":"` + inProj + `","message":{"content":"x"}}` + "\n" +
+		strings.Repeat(`{"type":"assistant","cwd":"`+inProj+`","message":{"content":"`+other+`/a.go"}}`+"\n", 9)
+	writeFile(t, filepath.Join(claude, "projects", "-slug", "s.jsonl"), body)
+
+	idx := New(claude, t.TempDir())
+	idx.Refresh(root, projects)
+	got := idx.ByProject(root, projects)
+
+	if len(got["tools/projstat"]) != 1 {
+		t.Fatalf("the session did not land in the project it was opened in")
+	}
+	if got["tools/projstat"][0].Attr != AttrCwd {
+		t.Errorf("Attr = %q, want cwd", got["tools/projstat"][0].Attr)
+	}
+	if len(got["products/nodia"]) != 0 {
+		t.Errorf("inference overrode a known cwd")
+	}
+}
+
+func TestRefreshReinfersWhenTheProjectListChanges(t *testing.T) {
+	root := t.TempDir()
+	claude := t.TempDir()
+	proj := filepath.Join(root, "late", "arrival")
+	body := `{"type":"user","entrypoint":"cli","cwd":"` + root + `","message":{"content":"x"}}` + "\n" +
+		strings.Repeat(`{"type":"assistant","cwd":"`+root+`","message":{"content":"`+proj+`/a.go"}}`+"\n", 5)
+	writeFile(t, filepath.Join(claude, "projects", "-s", "s.jsonl"), body)
+
+	idx := New(claude, t.TempDir())
+	idx.Refresh(root, nil) // まだ projects.toml に無い
+	if len(idx.ByProject(root, nil)) != 0 {
+		t.Fatal("expected nothing to map")
+	}
+
+	// 利用者が projects.toml にプロジェクトを足した。ファイルは1バイトも変わって
+	// いないが、再推定されなければならない。
+	projects := []config.Project{{Path: "late/arrival"}}
+	idx.Refresh(root, projects)
+	if len(idx.ByProject(root, projects)["late/arrival"]) != 1 {
+		t.Error("a newly configured project got no sessions until restart")
 	}
 }

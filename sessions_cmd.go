@@ -31,7 +31,7 @@ func runSessions(args []string, stdout, stderr io.Writer) int {
 
 	claudeHome, codexHome := transcript.DefaultHomes()
 	ix := transcript.New(claudeHome, codexHome)
-	ix.Refresh()
+	ix.Refresh(root, cfg.Projects)
 	byProject := ix.ByProject(root, cfg.Projects)
 
 	if *asJSON {
@@ -50,8 +50,12 @@ func runSessions(args []string, stdout, stderr io.Writer) int {
 		}
 		fmt.Fprintf(stdout, "%s (%d)\n", p.Path, len(ss))
 		for _, s := range ss {
-			fmt.Fprintf(stdout, "  %-6s %s  %s  %s\n",
-				s.Engine, s.UpdatedAt.Format("01-02 15:04"), s.ID, s.Title)
+			mark := ""
+			if s.Attr == transcript.AttrInferred {
+				mark = " (推定)"
+			}
+			fmt.Fprintf(stdout, "  %-6s %s  %s  %s%s\n",
+				s.Engine, s.UpdatedAt.Format("01-02 15:04"), s.ID, s.Title, mark)
 		}
 	}
 	fmt.Fprintf(stdout, "\nunmapped: %d\n", ix.Unmapped())
