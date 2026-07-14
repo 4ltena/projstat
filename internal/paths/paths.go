@@ -27,3 +27,6 @@ func EventsDir(stateHome string) string { return filepath.Join(stateHome, "event
 
 // ConfigPath returns the path of the hook/notification config file.
 func ConfigPath(stateHome string) string { return filepath.Join(stateHome, "config.toml") }
+
+// TokenPath returns the file holding the terminal API token.
+func TokenPath(stateHome string) string { return filepath.Join(stateHome, "token") }
