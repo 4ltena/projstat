@@ -8,12 +8,22 @@ import (
 	"time"
 )
 
-// maxLineBytes caps one JSONL record we are willing to keep. Codex writes a
-// `world_state` record and Claude writes hook attachments that blow past this;
-// 64 KiB is also where bufio.Scanner's default buffer gives up, which is where
-// the limit comes from. Such records are never the ones we want — the session
-// header and the user's prompt are small — so the cap doubles as a filter.
-const maxLineBytes = 64 << 10 // 64 KiB
+// maxLineBytes caps one JSONL record we are willing to keep. The number is
+// measured, not guessed, and it has a floor and a ceiling.
+//
+// The floor is Codex's session_meta: it is the first line of every rollout and
+// the only place the cwd and the thread source live, so skipping it loses the
+// session entirely. It carries the base instructions inline and runs to ~22 KiB
+// today. A 64 KiB cap would leave that three-fold headroom, and a longer system
+// prompt would silently erase every Codex session from the board.
+//
+// The ceiling is Claude's file-history snapshots and hook attachments, measured
+// up to ~500 KiB. Nothing we read is ever in one — the cwd and the first prompt
+// are a few KiB — so they should be skipped rather than assembled in memory.
+//
+// 256 KiB sits between the two with an order of magnitude over what we must
+// parse and well under what we must not.
+const maxLineBytes = 256 << 10 // 256 KiB
 
 // readBufBytes sizes the read buffer. Holding it equal to maxLineBytes means a
 // keepable line is normally assembled from one or two chunks.
