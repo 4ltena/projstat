@@ -6,15 +6,27 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 
 	"github.com/4ltena/projstat/internal/config"
 )
 
-// MinMentions is the fewest times a project's path must appear in a transcript
-// before Infer will consider attributing the session to it. A single mention is
-// not a conversation about the project — it could be a passing reference to a
-// sibling directory.
-const MinMentions = 3
+const (
+	// MinMentions is the fewest times a project's path must appear in a
+	// transcript before Infer will consider attributing the session to it. A
+	// single mention is not a conversation about the project — it could be a
+	// passing reference to a sibling directory.
+	MinMentions = 3
+	// InferShare is the fraction of the winner's mention count a project must
+	// clear to also qualify. A conversation that touched two projects belongs
+	// on both boards; one that merely name-dropped a third does not belong on
+	// its board at all.
+	InferShare = 0.25
+	// InferMax bounds how many projects a single session can be filed under. A
+	// session that swept every project in the tree ("summarize all of these")
+	// would otherwise land on every card.
+	InferMax = 3
+)
 
 // InferMaxBytes caps how much of a transcript Infer will read. The median
 // transcript that needs inference (cwd unresolved) is ~109 KB on a real
@@ -64,14 +76,16 @@ func isPathContinuation(c byte) bool {
 	}
 }
 
-// Infer picks the project a transcript worked on, for a session whose cwd
-// resolves to no project.
+// Infer returns every project the transcript worked on, best first.
 //
-// It returns the project's key and the number of mentions that won it, or
-// ("", 0) when the evidence is too thin or too evenly split. Guessing wrong is
-// worse than not guessing: a session filed under the wrong project sends the
-// user to resume a conversation about something else.
-func Infer(b []byte, root string, projects []config.Project) (string, int) {
+// A project qualifies when it is mentioned at least MinMentions times and at
+// least InferShare of the winner's count. A conversation that touched two
+// projects belongs on both boards; one that merely name-dropped a third does
+// not belong on its board at all.
+//
+// At most InferMax projects are returned. A session that swept every project
+// in the tree ("summarize all of these") would otherwise land on every card.
+func Infer(b []byte, root string, projects []config.Project) []string {
 	type score struct {
 		key string
 		n   int
@@ -79,23 +93,59 @@ func Infer(b []byte, root string, projects []config.Project) (string, int) {
 	var scores []score
 	for _, p := range projects {
 		abs := filepath.Join(root, filepath.FromSlash(p.Path))
-		if n := CountMentions(b, abs); n > 0 {
+		if n := CountMentions(b, abs); n >= MinMentions {
 			scores = append(scores, score{p.Path, n})
 		}
 	}
 	if len(scores) == 0 {
-		return "", 0
+		return nil
 	}
 	sort.Slice(scores, func(i, j int) bool { return scores[i].n > scores[j].n })
 
-	top := scores[0]
-	if top.n < MinMentions {
-		return "", 0
+	winner := scores[0].n
+	threshold := float64(winner) * InferShare
+	var keys []string
+	for _, sc := range scores {
+		if float64(sc.n) < threshold {
+			break
+		}
+		keys = append(keys, sc.key)
+		if len(keys) >= InferMax {
+			break
+		}
 	}
-	if len(scores) > 1 && top.n < 2*scores[1].n {
-		return "", 0
+	return keys
+}
+
+// FollowRename maps a cwd whose directory no longer exists onto the configured
+// project that carries its name.
+//
+// It returns "" unless all three hold: the cwd lies under root, the directory
+// is gone from disk, and exactly one configured project has that base name. An
+// ambiguous name is refused — following a rename into the wrong project is
+// worse than leaving the session unmapped.
+func FollowRename(cwd, root string, projects []config.Project) string {
+	absCwd := filepath.Clean(cwd)
+	absRoot := filepath.Clean(root)
+	rel, err := filepath.Rel(absRoot, absCwd)
+	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return ""
 	}
-	return top.key, top.n
+	if _, err := os.Stat(absCwd); err == nil {
+		// Still there. Nothing was renamed.
+		return ""
+	}
+	name := filepath.Base(absCwd)
+	var match string
+	for _, p := range projects {
+		if filepath.Base(filepath.FromSlash(p.Path)) == name {
+			if match != "" {
+				return "" // ambiguous: two projects carry this name
+			}
+			match = p.Path
+		}
+	}
+	return match
 }
 
 // readCapped reads the whole file into memory, refusing anything past max

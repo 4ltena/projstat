@@ -1,6 +1,7 @@
 package transcript
 
 import (
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -160,5 +161,56 @@ func TestRefreshReinfersWhenTheProjectListChanges(t *testing.T) {
 	idx.Refresh(root, projects)
 	if len(idx.ByProject(root, projects)["late/arrival"]) != 1 {
 		t.Error("a newly configured project got no sessions until restart")
+	}
+}
+
+func TestRefreshFollowsAMovedProject(t *testing.T) {
+	root := t.TempDir()
+	claude := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, "web", "portfolio"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	projects := []config.Project{{Path: "web/portfolio", Name: "portfolio"}}
+
+	// 対話は再編前の Webs/portfolio で開かれた。そのディレクトリはもう無い。
+	old := filepath.Join(root, "Webs", "portfolio")
+	writeFile(t, filepath.Join(claude, "projects", "-s", "s.jsonl"),
+		`{"type":"user","entrypoint":"cli","cwd":"`+old+`","message":{"content":"ポートフォリオを直す"}}`+"\n")
+
+	idx := New(claude, t.TempDir())
+	idx.Refresh(root, projects)
+	got := idx.ByProject(root, projects)
+
+	ss := got["web/portfolio"]
+	if len(ss) != 1 {
+		t.Fatalf("len = %d, want 1 — the project moved; its history did not", len(ss))
+	}
+	if ss[0].Attr != AttrMoved {
+		t.Errorf("Attr = %q, want moved", ss[0].Attr)
+	}
+}
+
+func TestByProjectFilesACrossCuttingSessionUnderBoth(t *testing.T) {
+	root := t.TempDir()
+	claude := t.TempDir()
+	projects := []config.Project{{Path: "tools/projstat"}, {Path: "mikuit"}}
+
+	a := filepath.Join(root, "tools", "projstat")
+	m := filepath.Join(root, "mikuit")
+	body := `{"type":"user","entrypoint":"cli","cwd":"` + root + `","message":{"content":"整理して作る"}}` + "\n" +
+		strings.Repeat(`{"type":"assistant","cwd":"`+root+`","message":{"content":"`+a+`/main.go"}}`+"\n", 6) +
+		strings.Repeat(`{"type":"assistant","cwd":"`+root+`","message":{"content":"`+m+`/x.md"}}`+"\n", 5)
+	writeFile(t, filepath.Join(claude, "projects", "-s", "s.jsonl"), body)
+
+	idx := New(claude, t.TempDir())
+	idx.Refresh(root, projects)
+	got := idx.ByProject(root, projects)
+
+	if len(got["tools/projstat"]) != 1 || len(got["mikuit"]) != 1 {
+		t.Fatalf("projstat=%d mikuit=%d — one conversation did both; it belongs on both cards",
+			len(got["tools/projstat"]), len(got["mikuit"]))
+	}
+	if idx.Unmapped() != 0 {
+		t.Errorf("Unmapped = %d, want 0", idx.Unmapped())
 	}
 }

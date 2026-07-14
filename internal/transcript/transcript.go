@@ -33,9 +33,14 @@ const (
 	// AttrCwd: the session's own working directory lies inside the project.
 	// This is the only mapping that cannot be wrong.
 	AttrCwd Attribution = "cwd"
-	// AttrInferred: the session was opened somewhere else — in practice at the
-	// projects root — and was attributed to the project whose files it worked
-	// on. It is a guess, and the board must say so.
+	// AttrMoved: the session's cwd named a directory that no longer exists, and
+	// exactly one configured project carries that directory's name. The project
+	// was moved — the taxonomy was reorganized under it — and this follows the
+	// rename. It is not a guess about content; it is the same directory.
+	AttrMoved Attribution = "moved"
+	// AttrInferred: the session was opened at the projects root and is filed
+	// under every project whose files it worked on. It is a guess, and the
+	// board must say so.
 	AttrInferred Attribution = "inferred"
 )
 
@@ -52,8 +57,12 @@ type Session struct {
 	StartedAt time.Time `json:"startedAt"`
 	UpdatedAt time.Time `json:"updatedAt"`
 
-	Project string      `json:"project"` // config.Project.Path, or "" if unmapped
-	Attr    Attribution `json:"attr"`
+	// Projects holds every project this session is filed under. A session with
+	// a real cwd has exactly one. A session opened at the root may have
+	// several: one conversation can move mikuit's folders and build projstat,
+	// and forcing it into one project hides it from the other's card forever.
+	Projects []string    `json:"projects"`
+	Attr     Attribution `json:"attr"`
 
 	File string `json:"-"`
 }
@@ -177,22 +186,28 @@ func projectsFingerprint(projects []config.Project) string {
 	return strings.Join(paths, "\x00")
 }
 
-// attribute fills s.Project and s.Attr. A cwd inside a configured project wins
-// outright — that is a fact, not a guess. Otherwise, for sessions whose cwd
-// resolves nowhere (in practice: opened at the projects root), it falls back
-// to Infer over the transcript's own text.
+// attribute fills s.Projects and s.Attr, in descending order of certainty.
 func attribute(s Session, root string, projects []config.Project) Session {
-	s.Project, s.Attr = "", ""
+	s.Projects, s.Attr = nil, ""
+
+	// 1. The cwd is inside a configured project. A fact.
 	if pc, ok := config.ResolveProject(s.Cwd, root, projects); ok {
-		s.Project, s.Attr = pc.Path, AttrCwd
+		s.Projects, s.Attr = []string{pc.Path}, AttrCwd
 		return s
 	}
+	// 2. The cwd named a directory that has since moved. Follow it.
+	if key := FollowRename(s.Cwd, root, projects); key != "" {
+		s.Projects, s.Attr = []string{key}, AttrMoved
+		return s
+	}
+	// 3. Opened at the root (or anywhere else that resolves nowhere): guess
+	//    from the files the conversation actually touched.
 	b, err := readCapped(s.File, InferMaxBytes)
 	if err != nil {
-		return s // Project stays ""
+		return s
 	}
-	if key, _ := Infer(b, root, projects); key != "" {
-		s.Project, s.Attr = key, AttrInferred
+	if keys := Infer(b, root, projects); len(keys) > 0 {
+		s.Projects, s.Attr = keys, AttrInferred
 	}
 	return s
 }
@@ -252,7 +267,7 @@ func (ix *Index) Refresh(root string, projects []config.Project) {
 				s = attribute(parsed, root, projects)
 			}
 			found[p] = s
-			if s.Project == "" {
+			if len(s.Projects) == 0 {
 				unmapped++
 			}
 			return nil
@@ -278,10 +293,12 @@ func (ix *Index) Refresh(root string, projects []config.Project) {
 
 // ByProject groups the index by configured project, newest first.
 //
-// The grouping is a plain read of each Session's own Project field — Refresh
-// has already resolved it, by cwd or by inference, against root and projects.
-// root and projects are accepted so a caller can pass the same config it gave
-// the last Refresh; ByProject itself does not re-resolve anything.
+// The grouping is a plain read of each Session's own Projects field — Refresh
+// has already resolved it, by cwd, by rename, or by inference, against root
+// and projects. A session with more than one project (a root-opened
+// conversation that worked on several) is filed under each of them: root and
+// projects are accepted so a caller can pass the same config it gave the last
+// Refresh; ByProject itself does not re-resolve anything.
 func (ix *Index) ByProject(root string, projects []config.Project) map[string][]Session {
 	ix.mu.RLock()
 	all := make([]Session, 0, len(ix.sessions))
@@ -292,10 +309,9 @@ func (ix *Index) ByProject(root string, projects []config.Project) map[string][]
 
 	out := map[string][]Session{}
 	for _, s := range all {
-		if s.Project == "" {
-			continue
+		for _, key := range s.Projects {
+			out[key] = append(out[key], s)
 		}
-		out[s.Project] = append(out[s.Project], s)
 	}
 	for k := range out {
 		v := out[k]

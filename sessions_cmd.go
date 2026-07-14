@@ -50,10 +50,10 @@ func runSessions(args []string, stdout, stderr io.Writer) int {
 		}
 		fmt.Fprintf(stdout, "%s (%d)\n", p.Path, len(ss))
 		for _, s := range ss {
-			mark := ""
-			if s.Attr == transcript.AttrInferred {
-				mark = " (推定)"
-			}
+			mark := map[transcript.Attribution]string{
+				transcript.AttrMoved:    " (移動)",
+				transcript.AttrInferred: " (推定)",
+			}[s.Attr]
 			fmt.Fprintf(stdout, "  %-6s %s  %s  %s%s\n",
 				s.Engine, s.UpdatedAt.Format("01-02 15:04"), s.ID, s.Title, mark)
 		}
