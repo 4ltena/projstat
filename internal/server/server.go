@@ -17,6 +17,7 @@ import (
 	"github.com/4ltena/projstat/internal/hooksetup"
 	"github.com/4ltena/projstat/internal/model"
 	"github.com/4ltena/projstat/internal/session"
+	"github.com/4ltena/projstat/internal/term"
 )
 
 // Meta is the build/version info served at /api/meta.
@@ -44,6 +45,13 @@ type Options struct {
 	EventsDir    string // JSONL segments written by the hook
 	Retention    int    // days of event log to keep
 	SettingsPath string // ~/.claude/settings.json, read only, to report hook status
+
+	// Terms is nil when the terminal layer is disabled (-no-terminal, config,
+	// or an unsupported platform). A nil manager makes every /api/term route
+	// 404: the feature is not merely hidden in the UI, it is absent.
+	Terms *term.Manager
+	Token string // required by the /api/term routes; empty disables them
+	Port  int    // the configured port, used for the Origin check
 }
 
 type Server struct {
@@ -56,6 +64,9 @@ type Server struct {
 	eventsDir string
 	retention int
 	settings  string
+	terms     *term.Manager
+	token     string
+	port      int
 
 	mu sync.RWMutex
 	// sessions is what the board shows. unmappedDirs holds the cwds that landed
@@ -98,6 +109,9 @@ func New(root string, staticFS fs.FS, cfg config.Config, meta Meta, opts Options
 		eventsDir: opts.EventsDir,
 		retention: opts.Retention,
 		settings:  opts.SettingsPath,
+		terms:     opts.Terms,
+		token:     opts.Token,
+		port:      opts.Port,
 		sessions:  []sessionView{},
 	}
 }
@@ -108,8 +122,17 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/sessions", s.handleSessions)
 	mux.HandleFunc("/api/stream", s.handleStream)
 	mux.HandleFunc("/api/meta", s.handleMeta)
+	if s.termsEnabled() {
+		term := http.HandlerFunc(s.handleTerm)
+		mux.Handle("/api/term", guardTerm(s.token, s.port, term))
+		mux.Handle("/api/term/", guardTerm(s.token, s.port, term))
+	}
 	mux.Handle("/", http.FileServer(http.FS(s.staticFS)))
 	return localOnly(mux)
+}
+
+func (s *Server) termsEnabled() bool {
+	return s.terms != nil && s.token != "" && s.terms.Supported()
 }
 
 // localOnly rejects requests whose Host is not loopback. projstat binds to
