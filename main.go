@@ -11,13 +11,16 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"runtime"
+	"syscall"
 	"time"
 
 	"github.com/4ltena/projstat/internal/config"
 	"github.com/4ltena/projstat/internal/paths"
 	"github.com/4ltena/projstat/internal/server"
+	"github.com/4ltena/projstat/internal/term"
 	"github.com/4ltena/projstat/web"
 )
 
@@ -42,11 +45,13 @@ func main() {
 		showVersion bool
 		rootFlag    string
 		noBrowser   bool
+		noTerminal  bool
 	)
 	flag.BoolVar(&showVersion, "version", false, "print version and exit")
 	flag.BoolVar(&showVersion, "v", false, "print version and exit (shorthand)")
 	flag.StringVar(&rootFlag, "root", "", "projects root directory to scan (overrides PROJSTAT_ROOT)")
 	flag.BoolVar(&noBrowser, "no-browser", false, "do not open the dashboard in a browser")
+	flag.BoolVar(&noTerminal, "no-terminal", false, "disable the embedded terminal")
 	flag.Parse()
 
 	if showVersion {
@@ -81,18 +86,49 @@ func main() {
 		pruneEvents(eventsDir, retention)
 	}
 
+	// The terminal layer is the only part of projstat that starts a process.
+	// It is guarded by a token; without a state home there is nowhere to keep
+	// one, so the feature turns itself off rather than running unauthenticated.
+	var terms *term.Manager
+	token := ""
+	tcfg := cfg.Settings.Terminal
+	if shouldEnableTerminal(noTerminal, tcfg, term.NewManager(term.Options{}).Supported()) {
+		if home, err := paths.StateHome(); err != nil {
+			log.Printf("projstat: no state directory (%v); the terminal is disabled", err)
+		} else if tok, err := server.LoadOrCreateToken(paths.TokenPath(home)); err != nil {
+			log.Printf("projstat: cannot create the API token (%v); the terminal is disabled", err)
+		} else {
+			token = tok
+			terms = term.NewManager(term.Options{
+				Max:         tcfg.Max,
+				IdleTimeout: time.Duration(tcfg.IdleMinutes) * time.Minute,
+			})
+		}
+	}
+
 	meta := server.Meta{Version: version, Commit: commit, Date: date}
 	srv := server.New(root, web.Static, cfg, meta, server.Options{
 		EventsDir:    eventsDir,
 		Retention:    retention,
 		SettingsPath: defaultSettingsPath(),
+		Terms:        terms,
+		Token:        token,
+		Port:         cfg.Settings.Port,
 	})
-	url := "http://" + addr
 
-	// The server never scans on a request. Start owns recomputation: it primes
-	// the cache, then ticks on stat fingerprints and on the event log.
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	url := "http://" + addr
+	if token != "" {
+		// The token rides in the URL exactly once, on the tab projstat opens
+		// itself. app.js moves it into sessionStorage and scrubs the address bar.
+		url += "/?t=" + token
+	}
+
+	// SIGINT/SIGTERM must reach the terminal layer. A projstat that exits while
+	// its children keep running leaves orphaned shells the user finds weeks
+	// later in ps — and an orphaned `claude` still burns tokens.
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
 	go srv.Start(ctx)
 
 	if shouldOpenBrowser(noBrowser, os.Getenv("CI"), stdoutIsTTY()) {
@@ -106,7 +142,30 @@ func main() {
 	// No WriteTimeout: /api/stream is a long-lived SSE connection and any
 	// WriteTimeout would sever it. ReadHeaderTimeout is the one we want.
 	httpSrv := &http.Server{Handler: srv.Handler(), ReadHeaderTimeout: 10 * time.Second}
-	log.Fatal(httpSrv.Serve(ln))
+	errc := make(chan error, 1)
+	go func() { errc <- httpSrv.Serve(ln) }()
+
+	select {
+	case err := <-errc:
+		log.Fatal(err)
+	case <-ctx.Done():
+	}
+
+	shutCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	_ = httpSrv.Shutdown(shutCtx)
+	if terms != nil {
+		terms.CloseAll()
+	}
+	fmt.Println("projstat: stopped")
+}
+
+// shouldEnableTerminal applies precedence -no-terminal > config > platform.
+func shouldEnableTerminal(flagNoTerm bool, cfg config.TerminalConfig, supported bool) bool {
+	if flagNoTerm || !cfg.Enabled {
+		return false
+	}
+	return supported
 }
 
 // mustResolveRoot applies precedence -root > PROJSTAT_ROOT > build-layout

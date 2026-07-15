@@ -16,6 +16,49 @@ func mkfile(t *testing.T, path string) {
 	}
 }
 
+func TestLoadTerminalDefaults(t *testing.T) {
+	dir := t.TempDir()
+	p := filepath.Join(dir, "projects.toml")
+	if err := os.WriteFile(p, []byte("[settings]\nport = 7777\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := Load(p, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !cfg.Settings.Terminal.Enabled {
+		t.Error("the terminal must default to enabled: it is the feature, not an extra")
+	}
+	if cfg.Settings.Terminal.IdleMinutes != 60 {
+		t.Errorf("IdleMinutes = %d, want 60", cfg.Settings.Terminal.IdleMinutes)
+	}
+	if cfg.Settings.Terminal.Max != 8 {
+		t.Errorf("Max = %d, want 8", cfg.Settings.Terminal.Max)
+	}
+	if !cfg.Settings.Transcripts.Titles {
+		t.Error("titles must default to on")
+	}
+}
+
+func TestLoadTerminalDisabled(t *testing.T) {
+	dir := t.TempDir()
+	p := filepath.Join(dir, "projects.toml")
+	body := "[settings]\nport = 7777\n[settings.terminal]\nenabled = false\n[settings.transcripts]\ntitles = false\n"
+	if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := Load(p, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Settings.Terminal.Enabled {
+		t.Error("enabled = false must be honoured")
+	}
+	if cfg.Settings.Transcripts.Titles {
+		t.Error("titles = false must be honoured")
+	}
+}
+
 func TestGenerate_DetectsProjectsAndCategories(t *testing.T) {
 	root := t.TempDir()
 	// top-level project (has go.mod)

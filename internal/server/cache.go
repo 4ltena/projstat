@@ -169,10 +169,14 @@ func (s *Server) Start(ctx context.Context) {
 	slow := time.NewTicker(30 * time.Second)
 	events := time.NewTicker(time.Second)
 	prune := time.NewTicker(time.Hour)
+	// The reaper and the transcript index share the 5s tick: neither belongs on
+	// the 1s tick, which exists to stat fingerprints and must stay cheap.
+	reap := time.NewTicker(5 * time.Second)
 	defer fast.Stop()
 	defer slow.Stop()
 	defer events.Stop()
 	defer prune.Stop()
+	defer reap.Stop()
 
 	for {
 		select {
@@ -195,6 +199,10 @@ func (s *Server) Start(ctx context.Context) {
 			// without bound on a dashboard left running for weeks.
 			if s.retention > 0 && s.eventsDir != "" {
 				_, _ = eventstore.Prune(s.eventsDir, time.Now(), s.retention)
+			}
+		case now := <-reap.C:
+			if s.terms != nil {
+				s.terms.Reap(now)
 			}
 		}
 	}

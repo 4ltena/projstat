@@ -10,8 +10,32 @@ import (
 	"github.com/BurntSushi/toml"
 )
 
+type TerminalConfig struct {
+	Enabled     bool `toml:"enabled"`
+	IdleMinutes int  `toml:"idle_minutes"`
+	Max         int  `toml:"max"`
+}
+
+type TranscriptConfig struct {
+	Titles bool `toml:"titles"`
+}
+
 type Settings struct {
-	Port int `toml:"port"`
+	Port        int              `toml:"port"`
+	Terminal    TerminalConfig   `toml:"terminal"`
+	Transcripts TranscriptConfig `toml:"transcripts"`
+}
+
+// defaults returns the settings used before any file is read. Decoding into a
+// pre-filled struct is what lets `enabled = false` be honoured: TOML cannot
+// distinguish an absent bool from a false one, so a post-hoc "if !Enabled then
+// default to true" would silently ignore the user's explicit off switch.
+func defaults() Settings {
+	return Settings{
+		Port:        defaultPort,
+		Terminal:    TerminalConfig{Enabled: true, IdleMinutes: 60, Max: 8},
+		Transcripts: TranscriptConfig{Titles: true},
+	}
 }
 
 type Project struct {
@@ -55,12 +79,18 @@ func Load(tomlPath, root string) (Config, error) {
 		}
 		return cfg, nil
 	}
-	var cfg Config
+	cfg := Config{Settings: defaults()}
 	if _, err := toml.DecodeFile(tomlPath, &cfg); err != nil {
 		return cfg, err
 	}
 	if cfg.Settings.Port == 0 {
 		cfg.Settings.Port = defaultPort
+	}
+	if cfg.Settings.Terminal.IdleMinutes <= 0 {
+		cfg.Settings.Terminal.IdleMinutes = 60
+	}
+	if cfg.Settings.Terminal.Max <= 0 {
+		cfg.Settings.Terminal.Max = 8
 	}
 	return cfg, nil
 }
@@ -69,7 +99,7 @@ func Load(tomlPath, root string) (Config, error) {
 // markers becomes a project; otherwise it is treated as a category and its
 // immediate children are scanned.
 func Generate(root string) Config {
-	cfg := Config{Settings: Settings{Port: defaultPort}}
+	cfg := Config{Settings: defaults()}
 	top, err := os.ReadDir(root)
 	if err != nil {
 		return cfg
