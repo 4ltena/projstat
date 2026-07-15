@@ -4,6 +4,8 @@ package term
 
 import (
 	"os"
+	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -181,6 +183,73 @@ func alive(pid int) bool {
 		return false
 	}
 	return p.Signal(syscall.Signal(0)) == nil
+}
+
+// TestTerminateReapsGrandchildrenOfAnExecdProcess exercises the topology the
+// shipping engines actually run: `sh -lc 'exec claude …'`, where the exec
+// replaces the login shell so there is no interactive shell left to forward
+// signals to its jobs. A grandchild forked below the exec'd process must not
+// survive teardown.
+//
+// Note on what this does and does not prove. It asserts the grandchild dies; it
+// does NOT isolate killGroup's process-group targeting as the cause, because
+// teardown also closes the pty master, and closing it makes the kernel SIGHUP
+// the pty's foreground process group — which, for a non-interactive shell whose
+// background jobs share its group, already includes the grandchild. Both paths
+// reap it, so the test passes even under pid-only signalling. It is a regression
+// guard on the end-to-end result (grandchildren of an exec'd process are gone
+// after teardown), not a discriminator of the mechanism. killGroup's group
+// targeting remains load-bearing for engines whose children set their own
+// process group, where the pty-close path would not reach them.
+func TestTerminateReapsGrandchildrenOfAnExecdProcess(t *testing.T) {
+	dir := t.TempDir()
+	marker := filepath.Join(dir, "grandchild.pid")
+
+	// `exec sh -c '…'` replaces the top process, matching the shipping engines'
+	// `sh -lc 'exec claude …'`. The inner sh forks a grandchild that records its
+	// own pid and sleeps long. Drive startPTY/terminate directly — the point is
+	// the process topology, not an Engine, and Open only takes an Engine.
+	argv := []string{
+		Shell(), "-lc",
+		`exec sh -c 'sh -c "echo \$\$ > ` + marker + `; exec sleep 300" & sleep 300'`,
+	}
+	f, cmd, err := startPTY(argv, dir, 80, 24)
+	if err != nil {
+		t.Fatalf("startPTY: %v", err)
+	}
+	done := make(chan struct{})
+	go func() { _, _ = cmd.Process.Wait(); close(done) }()
+
+	grandPID := 0
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if b, err := os.ReadFile(marker); err == nil {
+			if pid, err := strconv.Atoi(strings.TrimSpace(string(b))); err == nil && pid > 0 {
+				grandPID = pid
+				break
+			}
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	if grandPID == 0 {
+		_ = f.Close()
+		terminate(cmd.Process.Pid, 200*time.Millisecond, done)
+		t.Fatal("grandchild never recorded its pid")
+	}
+
+	// Exactly what CloseAll does to each term: SIGHUP the group, then SIGKILL.
+	terminate(cmd.Process.Pid, 200*time.Millisecond, done)
+	_ = f.Close()
+
+	deadline = time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) {
+		if !alive(grandPID) {
+			return
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	_ = syscall.Kill(grandPID, syscall.SIGKILL) // clean up the leak the test just proved
+	t.Fatalf("grandchild %d survived terminate: it signalled the pid, not the group", grandPID)
 }
 
 func TestDoneFiresWhenTheChildExits(t *testing.T) {
