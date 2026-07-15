@@ -127,16 +127,29 @@ func (s *Server) bridgeTerm(w http.ResponseWriter, r *http.Request, id string) {
 	defer c.CloseNow()
 	c.SetReadLimit(1 << 20)
 
-	ctx := r.Context()
+	// websocket.Accept hijacks the connection, so r.Context() is NOT cancelled
+	// when the peer's TCP connection drops — only when the handler returns, which
+	// is circular. A crashed tab or a dropped network would otherwise leave this
+	// handler's write loop parked in its select forever, holding a subscription;
+	// and while a subscription is held the term never reports idle, so the reaper
+	// never reclaims it either. Repeated drops would exhaust Max and 429 the user
+	// out of their own terminals. readGone is how the read goroutine, which does
+	// notice the drop, wakes the write loop.
+	ctx, cancelCtx := context.WithCancel(r.Context())
+	defer cancelCtx()
+
 	backlog, out, cancel := t.Subscribe()
 	defer cancel()
 
+	// Writes use a background deadline, not ctx: a write must be able to time out
+	// and tear the connection down even after ctx is cancelled, which is exactly
+	// the disconnect path we are handling.
 	send := func(f map[string]any) bool {
 		b, err := json.Marshal(f)
 		if err != nil {
 			return false
 		}
-		wctx, wcancel := context.WithTimeout(ctx, 10*time.Second)
+		wctx, wcancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer wcancel()
 		return c.Write(wctx, websocket.MessageText, b) == nil
 	}
@@ -147,7 +160,9 @@ func (s *Server) bridgeTerm(w http.ResponseWriter, r *http.Request, id string) {
 		}
 	}
 
+	readGone := make(chan struct{})
 	go func() {
+		defer close(readGone)
 		defer c.CloseNow()
 		for {
 			_, msg, err := c.Read(ctx)
@@ -178,6 +193,9 @@ func (s *Server) bridgeTerm(w http.ResponseWriter, r *http.Request, id string) {
 	for {
 		select {
 		case <-ctx.Done():
+			return
+		case <-readGone:
+			// The peer went away. Read detected it; the write loop would not.
 			return
 		case <-t.Done():
 			send(map[string]any{"t": "exit", "code": t.ExitCode()})

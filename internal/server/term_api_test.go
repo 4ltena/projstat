@@ -153,6 +153,71 @@ func TestTerminalRoundTrip(t *testing.T) {
 	t.Fatalf("never saw the round-tripped bytes; got %q", acc)
 }
 
+// An abruptly dropped client — a crashed tab, a lost network — must free the
+// PTY's subscription. A held subscription pins the terminal against the idle
+// reaper (idleSince returns 0 while a subscriber is attached), so a leak here is
+// permanent and repeats exhaust the terminal limit — a self-inflicted denial of
+// service.
+//
+// This asserts the invariant (disconnect frees the subscription); it does not
+// prove the readGone mechanism in isolation. Under httptest the hijacked
+// connection's context happens to be cancelled on the peer's close, so this
+// passes even without readGone — the leak was reproduced only against a real
+// server, with a goroutine dump, during review. readGone is the fix for that
+// real case; this test guards the end-state and would catch a regression that
+// dropped the subscription cleanup entirely.
+func TestBridgeFreesTheSubscriptionOnAbruptDisconnect(t *testing.T) {
+	ts, mgr, _ := newTermServer(t)
+
+	resp := post(t, ts, `{"project":"p","engine":"shell"}`, testToken, "http://127.0.0.1:7777")
+	var opened struct {
+		ID string `json:"id"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&opened); err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	url := "ws" + strings.TrimPrefix(ts.URL, "http") + "/api/term/" + opened.ID + "/ws?t=" + testToken
+	c, _, err := websocket.Dial(ctx, url, &websocket.DialOptions{
+		HTTPHeader: http.Header{"Origin": []string{"http://127.0.0.1:7777"}},
+	})
+	if err != nil {
+		t.Fatalf("dial: %v", err)
+	}
+
+	// Let the bridge subscribe and flush the backlog.
+	attached := func() int {
+		for _, info := range mgr.List() {
+			if info.ID == opened.ID {
+				return info.Attached
+			}
+		}
+		return -1
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	for attached() < 1 && time.Now().Before(deadline) {
+		time.Sleep(20 * time.Millisecond)
+	}
+	if attached() != 1 {
+		t.Fatalf("terminal never showed an attached subscriber (got %d)", attached())
+	}
+
+	// Hard close: no graceful WebSocket handshake, just drop it — a crashed tab.
+	c.CloseNow()
+
+	deadline = time.Now().Add(8 * time.Second)
+	for time.Now().Before(deadline) {
+		if attached() == 0 {
+			return
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	t.Fatalf("subscription still held %d after the client dropped: the bridge goroutine leaked", attached())
+}
+
 func TestWSRejectsAForeignOrigin(t *testing.T) {
 	ts, _, _ := newTermServer(t)
 	resp := post(t, ts, `{"project":"p","engine":"shell"}`, testToken, "http://127.0.0.1:7777")
