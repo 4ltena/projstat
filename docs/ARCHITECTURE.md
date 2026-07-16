@@ -317,7 +317,7 @@ shell:  <shell> -l
 
 | API | 役割 |
 |---|---|
-| `POST /api/term` | プロジェクト・エンジン・任意のセッション ID から PTY を作る |
+| `POST /api/term` | プロジェクト・エンジン・任意のセッション ID から PTY を作る。同じ指定の生存 PTY があれば再利用する |
 | `GET /api/term` | 生きている端末を列挙する |
 | `GET /api/term/{id}/ws` | 64 KiB の末尾を再送し、入出力と resize を双方向に流す |
 | `DELETE /api/term/{id}` | 指定した端末を終了する |
@@ -328,11 +328,14 @@ shell:  <shell> -l
 | 事象 | 挙動 |
 |---|---|
 | 同時端末が既定8件に到達 | 既存端末を殺さず 429 を返す |
+| 同じ指定の作成要求が並行 | `OpenOrGet` が作成と登録を直列化し、同じ PTY ID を返す |
+| 作成中にブラウザが別のカードへ移動 | 新規作成した PTY を `DELETE` し、再利用した PTY は残す |
 | 未接続かつ無出力が既定60分継続 | SIGHUP、5秒後に残っていれば SIGKILL |
 | 子プロセスが終了 | 終了コードを通知して台帳から外す |
-| SIGINT / SIGTERM | 全 PTY を終了し、子の終了を待ってからサーバを止める |
+| SIGINT / SIGTERM、HTTP サーバの異常終了 | 全 PTY を終了し、子の終了を待ってからプロセスを止める |
 
-Windows 版はビルドタグでスタブへ切り替わり、PTY を起動しない。盤と読み取り API は動作する。
+Windows 版はビルドタグでスタブへ切り替わり、PTY を起動しない。盤と読み取り API は動作し、詳細
+ペインにはスキャンルートから実行するための PowerShell 用手動再開コマンドとコピーボタンを表示する。
 外部依存は `github.com/creack/pty`、`github.com/coder/websocket`、バイナリへ同梱する xterm.js と
 addon-fit の3系統である。
 

@@ -83,6 +83,29 @@ func TestRefreshRereadsOnlyChangedFiles(t *testing.T) {
 	}
 }
 
+func TestRefreshDoesNotRereadUnchangedRejectedFiles(t *testing.T) {
+	root := t.TempDir()
+	claude := t.TempDir()
+	codex := t.TempDir()
+
+	writeFile(t, filepath.Join(claude, "projects", "-sdk", "agent.jsonl"),
+		`{"type":"user","entrypoint":"sdk-cli","cwd":"/workspace","message":{"content":"agent"}}`+"\n")
+	writeFile(t, filepath.Join(codex, "sessions", "2026", "07", "16", "rollout-agent.jsonl"),
+		`{"type":"session_meta","payload":{"id":"agent","cwd":"/workspace","originator":"codex_exec","thread_source":"user"}}`+"\n")
+
+	idx := New(claude, codex)
+	idx.Refresh(root, nil)
+	first := idx.reads
+	if first != 2 {
+		t.Fatalf("first reads = %d, want 2", first)
+	}
+
+	idx.Refresh(root, nil)
+	if idx.reads != first {
+		t.Fatalf("reads went %d -> %d: unchanged rejected files need a negative cache", first, idx.reads)
+	}
+}
+
 func TestRefreshAttributesARootSessionByTheFilesItTouched(t *testing.T) {
 	root := t.TempDir()
 	claude := t.TempDir()

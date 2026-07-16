@@ -207,7 +207,9 @@ protects the terminal API with the following boundaries:
 - The browser never supplies a cwd. It sends a project key, and the server resolves the configured path.
 
 Pass `-no-terminal` or disable the feature in `projects.toml` when it is not needed. Windows does not
-start a PTY; the session and project views continue to work.
+start a PTY; the session and project views continue to work. When the embedded terminal is
+unavailable, the detail pane shows a copyable `claude --resume` or `codex resume` command to run from
+the scan root. It uses PowerShell syntax on Windows and POSIX shell syntax on macOS and Linux.
 
 ```toml
 [settings.terminal]
@@ -217,6 +219,7 @@ enabled = false
 Defaults are eight concurrent terminals, 64 KiB of scrollback per terminal, and reclamation after
 60 minutes with no subscriber and no output. Configure `max` and `idle_minutes` under
 `[settings.terminal]`. On SIGINT or SIGTERM, projstat terminates every child process before exiting.
+It performs the same cleanup if the HTTP server stops unexpectedly.
 
 ## Claude Code hooks
 

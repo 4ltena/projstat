@@ -247,11 +247,18 @@ func (ix *Index) Refresh(root string, projects []config.Project) {
 
 			ix.mu.RLock()
 			old, hadOld := ix.sessions[p]
-			sameStamp := ix.stamps[p] == stamp
+			oldStamp, hadStamp := ix.stamps[p]
+			sameStamp := hadStamp && oldStamp == stamp
 			ix.mu.RUnlock()
 
 			var s Session
 			switch {
+			case sameStamp && !hadOld:
+				// Parsing rejected this file on the previous refresh (for example,
+				// it belongs to an SDK agent). The stamp is also a negative cache:
+				// thousands of unchanged rejected files must not be reopened every
+				// five seconds.
+				return nil
 			case hadOld && sameStamp && !reattributeAll:
 				s = old
 			case hadOld && sameStamp:

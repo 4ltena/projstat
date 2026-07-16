@@ -134,6 +134,13 @@ body.resizing-pane { cursor:col-resize; user-select:none; }
 .pane-term { flex:1 1 auto; min-height:20rem; padding:.3rem; background:#0b0e14; overflow:hidden; }
 .pane-term .xterm { height:100%; }
 .pane-term .unsupported { padding:1rem; font-size:.8rem; color:var(--mut); }
+.pane-term .unsupported p { margin:.2rem 0 .7rem; }
+.pane-term .manual-command { display:block; padding:.65rem; overflow:auto; color:#e2e8f0;
+                             background:#151a24; border:1px solid #2d3748; border-radius:4px;
+                             white-space:pre; user-select:text; }
+.pane-term .unsupported button { margin-top:.6rem; padding:.3rem .65rem; color:inherit;
+                                 background:#1f2937; border:1px solid #4a5568; border-radius:4px;
+                                 cursor:pointer; }
 
 .card { cursor:pointer; }
 .card.selected { outline:2px solid #2b6cb0; }

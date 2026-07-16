@@ -61,12 +61,8 @@ type Info struct {
 type Manager struct {
 	opts Options
 
-	mu sync.Mutex
-	// starting counts the terminals whose pty is being started but which are
-	// not in terms yet. Without it two concurrent Opens both pass the Max check
-	// before either registers, and the limit is not a limit.
-	starting int
-	terms    map[string]*Term
+	mu    sync.Mutex
+	terms map[string]*Term
 }
 
 func NewManager(opts Options) *Manager {
@@ -77,30 +73,41 @@ func NewManager(opts Options) *Manager {
 func (m *Manager) Supported() bool { return ptySupported }
 
 func (m *Manager) Open(spec Spec) (*Term, error) {
+	t, _, err := m.OpenOrGet(spec)
+	return t, err
+}
+
+// OpenOrGet atomically returns an existing live terminal for the same spec or
+// starts one. Serializing the short fork/register section prevents two browser
+// tabs from racing identical requests into duplicate agents. The bool reports
+// whether this call created the terminal.
+func (m *Manager) OpenOrGet(spec Spec) (*Term, bool, error) {
 	if !ptySupported {
-		return nil, ErrUnsupported
+		return nil, false, ErrUnsupported
 	}
 	argv, err := BuildArgv(Shell(), spec.Engine, spec.SessionID)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 
-	// Reserve the slot before the fork, and hold the reservation until the term
-	// is registered.
 	m.mu.Lock()
-	if len(m.terms)+m.starting >= m.opts.Max {
+	for _, existing := range m.terms {
+		if existing.spec == spec && existing.reusable() {
+			m.mu.Unlock()
+			return existing, false, nil
+		}
+	}
+	if len(m.terms) >= m.opts.Max {
 		m.mu.Unlock()
 		// Reject rather than evict. Killing someone's running agent to make room
 		// for a click is not a trade the user agreed to.
-		return nil, ErrTooMany
+		return nil, false, ErrTooMany
 	}
-	m.starting++
-	m.mu.Unlock()
 
 	f, cmd, err := startPTY(argv, spec.Dir, 120, 40)
 	if err != nil {
-		m.release()
-		return nil, err
+		m.mu.Unlock()
+		return nil, false, err
 	}
 
 	t := &Term{
@@ -116,23 +123,14 @@ func (m *Manager) Open(spec Spec) (*Term, error) {
 		lastOut:   time.Now(),
 	}
 
-	// Register before the goroutines start. A child that dies immediately would
-	// otherwise have its drop() run before the insert, and the dead term would
-	// sit in the map for the life of the process.
-	m.mu.Lock()
-	m.starting--
+	// Register before releasing the serialization lock and before the goroutines
+	// start. A concurrent identical Open now finds this exact terminal.
 	m.terms[t.id] = t
 	m.mu.Unlock()
 
 	go t.pump()
 	go t.wait(func() { m.drop(t.id) })
-	return t, nil
-}
-
-func (m *Manager) release() {
-	m.mu.Lock()
-	m.starting--
-	m.mu.Unlock()
+	return t, true, nil
 }
 
 func (m *Manager) Get(id string) (*Term, bool) {
@@ -150,8 +148,9 @@ func (m *Manager) List() []Info {
 	}
 	m.mu.Unlock()
 
-	// info() takes the term's own lock; take it outside the manager's lock so the
-	// two are never held together and cannot be ordered against each other.
+	// info() can spend time copying term state, so keep it outside the manager's
+	// lock. OpenOrGet is the one short path that deliberately holds both locks,
+	// always in manager -> term order.
 	out := make([]Info, 0, len(ts))
 	for _, t := range ts {
 		out = append(out, t.info())
@@ -252,6 +251,12 @@ func (t *Term) ExitCode() int {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	return t.exitCode
+}
+
+func (t *Term) reusable() bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return !t.closed && !t.exited
 }
 
 func (t *Term) Resize(cols, rows uint16) error { return resizePTY(t.pty, cols, rows) }

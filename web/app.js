@@ -30,6 +30,8 @@ let pane = { project: null, sessions: [], handoff: null, generation: 0 };
 let termUI = null;
 let liveTermInfos = [];
 let terminalGeneration = 0;
+let terminalEnabled = false;
+let serverPlatform = "";
 
 function apply(next) {
   // 同じ内容の再描画は捨てる。全再構築のたびに選択やホバーが飛ぶのを防ぐ。
@@ -210,6 +212,7 @@ async function openPane(key) {
   const [sessions, handoff] = await Promise.all([
     getJSON(`/api/transcripts?project=${encodeURIComponent(key)}`, []),
     getJSON(`/api/handoff?project=${encodeURIComponent(key)}`, { found: false }),
+    metaPromise,
     refreshTerms(),
   ]);
 
@@ -298,10 +301,81 @@ function termUnsupported(message) {
   host.appendChild(note);
 }
 
+function shellQuote(value) {
+  return `'${String(value).replace(/'/g, `'"'"'`)}'`;
+}
+
+function powershellQuote(value) {
+  return `'${String(value).replace(/'/g, "''")}'`;
+}
+
+function manualCommand(project, engine, sessionId) {
+  if (serverPlatform === "windows") {
+    const cd = `Set-Location -LiteralPath ${powershellQuote(project)}`;
+    if (engine === "claude") {
+      return sessionId ? `${cd}; claude --resume ${powershellQuote(sessionId)}` : `${cd}; claude`;
+    }
+    if (engine === "codex") {
+      return sessionId ? `${cd}; codex resume ${powershellQuote(sessionId)}` : `${cd}; codex`;
+    }
+    return `${cd}; & $env:COMSPEC`;
+  }
+  const cd = `cd -- ${shellQuote(project)}`;
+  if (engine === "claude") {
+    return sessionId ? `${cd} && claude --resume ${shellQuote(sessionId)}` : `${cd} && claude`;
+  }
+  if (engine === "codex") {
+    return sessionId ? `${cd} && codex resume ${shellQuote(sessionId)}` : `${cd} && codex`;
+  }
+  return `${cd} && exec "\${SHELL:-/bin/zsh}" -l`;
+}
+
+function termFallback(engine, sessionId) {
+  const host = document.getElementById("pane-term");
+  host.innerHTML = "";
+  const wrap = document.createElement("div");
+  wrap.className = "unsupported";
+  const note = document.createElement("p");
+  const shellName = serverPlatform === "windows" ? "PowerShell" : "シェル";
+  note.textContent = `埋め込み端末は利用できません。スキャンルートの ${shellName} から次を実行してください。`;
+  const command = manualCommand(pane.project, engine, sessionId);
+  const code = document.createElement("code");
+  code.className = "manual-command";
+  code.textContent = command;
+  const copy = document.createElement("button");
+  copy.type = "button";
+  copy.textContent = "コピー";
+  copy.addEventListener("click", async () => {
+    try {
+      await navigator.clipboard.writeText(command);
+      copy.textContent = "コピー済み";
+    } catch (err) {
+      copy.textContent = "選択してコピー";
+    }
+  });
+  wrap.append(note, code, copy);
+  host.appendChild(wrap);
+}
+
+async function discardTerminal(id) {
+  try {
+    await fetch(`/api/term/${encodeURIComponent(id)}`, {
+      method: "DELETE",
+      headers: { "Authorization": `Bearer ${TOKEN}` },
+    });
+  } catch (err) {
+    console.debug("stale terminal cleanup failed", err);
+  }
+  liveTermInfos = liveTermInfos.filter(term => term.id !== id);
+}
+
 async function openTerminal(engine, sessionId) {
   if (!pane.project) return;
-  if (!TOKEN) {
-    termUnsupported("端末は無効です。projstat が開いたタブからアクセスしてください。");
+  const requestedProject = pane.project;
+  await metaPromise;
+  if (pane.project !== requestedProject) return;
+  if (!TOKEN || !terminalEnabled) {
+    termFallback(engine, sessionId);
     return;
   }
   if (typeof window.Terminal !== "function" || !window.FitAddon) {
@@ -332,7 +406,28 @@ async function openTerminal(engine, sessionId) {
     if (generation === terminalGeneration) termUnsupported("端末 API に接続できませんでした。");
     return;
   }
-  if (generation !== terminalGeneration || pane.project !== project) return;
+  const stale = () => generation !== terminalGeneration || pane.project !== project;
+  if (response.ok) {
+    let opened;
+    try {
+      opened = await response.json();
+    } catch (err) {
+      if (!stale()) termUnsupported("端末 API の応答を読み取れませんでした。");
+      return;
+    }
+    if (stale()) {
+      if (opened.created) await discardTerminal(opened.id);
+      return;
+    }
+    liveTermInfos = liveTermInfos.filter(term => term.id !== opened.id);
+    liveTermInfos.push({
+      id: opened.id, project, engine, sessionId: sessionId || "", startedAt: new Date().toISOString(),
+    });
+    attach(opened.id, project, generation);
+    if (view === "projects") renderProjects();
+    return;
+  }
+  if (stale()) return;
   if (response.status === 429) {
     termUnsupported("端末が上限に達しています。使っていない端末が回収されるまで待ってください。");
     return;
@@ -345,11 +440,6 @@ async function openTerminal(engine, sessionId) {
     termUnsupported(`端末を開けませんでした (${response.status})`);
     return;
   }
-
-  const { id } = await response.json();
-  liveTermInfos.push({ id, project, engine, sessionId: sessionId || "", startedAt: new Date().toISOString() });
-  attach(id, project, generation);
-  if (view === "projects") renderProjects();
 }
 
 function attach(id, project, generation = ++terminalGeneration) {
@@ -570,6 +660,8 @@ setInterval(async () => {
 async function loadMeta() {
   try {
     const m = await (await fetch("/api/meta")).json();
+    terminalEnabled = Boolean(m.terminalEnabled);
+    serverPlatform = m.platform || "";
     const v = m.version && m.version !== "dev" ? `v${m.version}` : "";
     const el = document.getElementById("meta");
     if (el && v) el.textContent = `projstat ${esc(v)}`;
@@ -578,7 +670,7 @@ async function loadMeta() {
   }
 }
 
-loadMeta();
+const metaPromise = loadMeta();
 load();
 connect();
 refreshTerms();

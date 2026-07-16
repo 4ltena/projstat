@@ -71,7 +71,7 @@ func (s *Server) openTerm(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	t, err := s.terms.Open(term.Spec{
+	t, created, err := s.terms.OpenOrGet(term.Spec{
 		Project:   req.Project,
 		Dir:       dir,
 		Engine:    term.Engine(req.Engine),
@@ -93,7 +93,7 @@ func (s *Server) openTerm(w http.ResponseWriter, r *http.Request) {
 	}
 
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
-	json.NewEncoder(w).Encode(map[string]string{"id": t.ID()})
+	json.NewEncoder(w).Encode(map[string]any{"id": t.ID(), "created": created})
 }
 
 type inFrame struct {

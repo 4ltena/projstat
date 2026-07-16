@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sync"
 	"time"
 
@@ -35,9 +36,11 @@ type Meta struct {
 // them — nothing running, or nothing wired up?
 type metaView struct {
 	Meta
-	Corrupt        int `json:"corrupt"`
-	Unmapped       int `json:"unmapped"`
-	HooksInstalled int `json:"hooksInstalled"`
+	Corrupt         int    `json:"corrupt"`
+	Unmapped        int    `json:"unmapped"`
+	HooksInstalled  int    `json:"hooksInstalled"`
+	TerminalEnabled bool   `json:"terminalEnabled"`
+	Platform        string `json:"platform"`
 }
 
 // Options carries the machine-local state the server reads. The server never
@@ -236,10 +239,12 @@ func (s *Server) handleMeta(w http.ResponseWriter, r *http.Request) {
 
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	json.NewEncoder(w).Encode(metaView{
-		Meta:           s.meta,
-		Corrupt:        corrupt,
-		Unmapped:       unmapped,
-		HooksInstalled: s.hooksInstalled(),
+		Meta:            s.meta,
+		Corrupt:         corrupt,
+		Unmapped:        unmapped,
+		HooksInstalled:  s.hooksInstalled(),
+		TerminalEnabled: s.termsEnabled(),
+		Platform:        runtime.GOOS,
 	})
 }
 

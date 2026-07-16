@@ -121,6 +121,65 @@ func TestOpenEnforcesTheLimitUnderConcurrency(t *testing.T) {
 	}
 }
 
+func TestOpenReusesAnIdenticalTerminalUnderConcurrency(t *testing.T) {
+	m := newTestManager(t, 2)
+	spec := Spec{Project: "p", Dir: t.TempDir(), Engine: EngineShell}
+
+	const callers = 8
+	ids := make(chan string, callers)
+	errCh := make(chan error, callers)
+	var wg sync.WaitGroup
+	for i := 0; i < callers; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			tm, err := m.Open(spec)
+			if err != nil {
+				errCh <- err
+				return
+			}
+			ids <- tm.ID()
+		}()
+	}
+	wg.Wait()
+	close(ids)
+	close(errCh)
+
+	for err := range errCh {
+		t.Errorf("Open: %v", err)
+	}
+	first := ""
+	for id := range ids {
+		if first == "" {
+			first = id
+		} else if id != first {
+			t.Errorf("id = %q, want reused %q", id, first)
+		}
+	}
+	if got := len(m.List()); got != 1 {
+		t.Fatalf("List has %d terminals, want 1", got)
+	}
+}
+
+func TestOpenDoesNotReuseATerminalThatIsClosing(t *testing.T) {
+	m := newTestManager(t, 2)
+	spec := Spec{Project: "p", Dir: t.TempDir(), Engine: EngineShell}
+
+	first, err := m.Open(spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first.close()
+
+	second, err := m.Open(spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if second.ID() == first.ID() {
+		t.Fatal("Open reused a terminal after its shutdown had started")
+	}
+}
+
 // TestSubscribeAfterExitReturnsAClosedChannel: a subscriber that attaches after
 // the child is gone must still see the stream end, or the websocket bridge in
 // Task 8 waits on a channel nobody will ever close.

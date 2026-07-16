@@ -210,7 +210,9 @@ projstat は次の境界で端末 API を守る。
 - ブラウザから cwd を受け取らない。プロジェクトキーから、サーバが設定済みのパスを引く。
 
 端末を使わない場合は `-no-terminal` を付けるか、設定で無効にする。Windows では PTY を起動せず、
-セッションビューとプロジェクトビューだけが動く。
+セッションビューとプロジェクトビューだけが動く。埋め込み端末を利用できないときは、詳細ペインに
+スキャンルートから実行できる `claude --resume` / `codex resume` コマンドとコピーボタンを表示する。
+Windows では PowerShell 用、macOS / Linux では POSIX シェル用のコマンドになる。
 
 ```toml
 [settings.terminal]
@@ -219,7 +221,7 @@ enabled = false
 
 既定の上限は同時8端末、スクロールバックは各64 KiB、未接続かつ無出力の端末は60分で回収する。
 `max` と `idle_minutes` は `[settings.terminal]` で変更できる。SIGINT/SIGTERM を受けると、projstat は
-すべての子プロセスを終了してから停止する。
+すべての子プロセスを終了してから停止する。HTTP サーバが予期せず終了した場合も同じ順序で回収する。
 
 ## Claude Code のフック連携
 

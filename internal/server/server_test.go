@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -17,6 +18,7 @@ import (
 	"github.com/4ltena/projstat/internal/eventstore"
 	"github.com/4ltena/projstat/internal/model"
 	"github.com/4ltena/projstat/internal/session"
+	"github.com/4ltena/projstat/internal/term"
 )
 
 // newTestServer builds a server over a temp root with one project "A" and an
@@ -117,6 +119,39 @@ func TestAPIMeta(t *testing.T) {
 	}
 	if m.Version != "1.2.3" || m.Commit != "abc1234" || m.Date != "2026-06-25" {
 		t.Fatalf("unexpected meta: %+v", m)
+	}
+}
+
+func TestAPIMetaReportsTerminalAvailability(t *testing.T) {
+	cfg := config.Config{Settings: config.Settings{Port: 7777}}
+	mgr := term.NewManager(term.Options{})
+
+	for _, tt := range []struct {
+		name string
+		opts Options
+		want bool
+	}{
+		{name: "disabled", opts: Options{}, want: false},
+		{name: "configured", opts: Options{Terms: mgr, Token: "token", Port: 7777}, want: mgr.Supported()},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			srv := New(t.TempDir(), fstest.MapFS{}, cfg, Meta{}, tt.opts)
+			req := httptest.NewRequest(http.MethodGet, "/api/meta", nil)
+			req.Host = "127.0.0.1:7777"
+			rr := httptest.NewRecorder()
+			srv.Handler().ServeHTTP(rr, req)
+
+			var got metaView
+			if err := json.Unmarshal(rr.Body.Bytes(), &got); err != nil {
+				t.Fatal(err)
+			}
+			if got.TerminalEnabled != tt.want {
+				t.Fatalf("terminalEnabled = %v, want %v", got.TerminalEnabled, tt.want)
+			}
+			if got.Platform != runtime.GOOS {
+				t.Fatalf("platform = %q, want %q", got.Platform, runtime.GOOS)
+			}
+		})
 	}
 }
 

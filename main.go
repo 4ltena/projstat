@@ -160,9 +160,9 @@ func main() {
 	errc := make(chan error, 1)
 	go func() { errc <- httpSrv.Serve(ln) }()
 
+	var serveErr error
 	select {
-	case err := <-errc:
-		log.Fatal(err)
+	case serveErr = <-errc:
 	case <-ctx.Done():
 	}
 
@@ -171,6 +171,9 @@ func main() {
 	_ = httpSrv.Shutdown(shutCtx)
 	if terms != nil {
 		terms.CloseAll()
+	}
+	if serveErr != nil && serveErr != http.ErrServerClosed {
+		log.Fatalf("projstat: HTTP server stopped: %v", serveErr)
 	}
 	fmt.Println("projstat: stopped")
 }

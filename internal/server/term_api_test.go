@@ -92,6 +92,42 @@ func TestOpenTerminalRejectsAnUnknownProject(t *testing.T) {
 	}
 }
 
+func TestOpenTerminalReportsCreationAndReuse(t *testing.T) {
+	root := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, "p"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cfg := config.Config{Projects: []config.Project{{Path: "p", Name: "p"}}}
+	mgr := term.NewManager(term.Options{Max: 2, IdleTimeout: time.Hour, Scrollback: 4096})
+	t.Cleanup(mgr.CloseAll)
+	s := New(root, nil, cfg, Meta{}, Options{Terms: mgr})
+
+	var firstID string
+	for i, wantCreated := range []bool{true, false} {
+		req := httptest.NewRequest(http.MethodPost, "/api/term", strings.NewReader(`{"project":"p","engine":"shell"}`))
+		rr := httptest.NewRecorder()
+		s.openTerm(rr, req)
+		if rr.Code != http.StatusOK {
+			t.Fatalf("call %d: status = %d, body = %s", i+1, rr.Code, rr.Body.String())
+		}
+		var opened struct {
+			ID      string `json:"id"`
+			Created bool   `json:"created"`
+		}
+		if err := json.Unmarshal(rr.Body.Bytes(), &opened); err != nil {
+			t.Fatal(err)
+		}
+		if opened.Created != wantCreated {
+			t.Errorf("call %d: created = %v, want %v", i+1, opened.Created, wantCreated)
+		}
+		if i == 0 {
+			firstID = opened.ID
+		} else if opened.ID != firstID {
+			t.Errorf("call %d: id = %q, want reused %q", i+1, opened.ID, firstID)
+		}
+	}
+}
+
 func TestTerminalRoundTrip(t *testing.T) {
 	ts, _, root := newTermServer(t)
 	_ = root
