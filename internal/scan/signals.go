@@ -11,6 +11,14 @@ import (
 
 var dateRe = regexp.MustCompile(`(\d{4}-\d{2}-\d{2})`)
 
+var (
+	readmeStatusDoneRe         = regexp.MustCompile(`(?i)^(?:project\s+)?status\s*[:：-]\s*(?:done|complete|completed|released)(?:\s+v?\d[\w.-]*)?\s*[.!。]?$`)
+	readmeHeadingDoneRe        = regexp.MustCompile(`(?i)^(?:project\s+)?(?:done|complete|completed|released)\s*[.!。]?$`)
+	readmeProjectDoneRe        = regexp.MustCompile(`(?i)^project\s+(?:is\s+)?(?:done|complete|completed|released)\s*[.!。]?$`)
+	readmeJapaneseDoneRe       = regexp.MustCompile(`^(?:プロジェクト(?:は|が)?\s*)?(?:完成(?:しました|済み|です)?|完了(?:しました|済み|です)?|リリース済み)[。.!]?$`)
+	readmeJapaneseStatusDoneRe = regexp.MustCompile(`^(?:状態|ステータス)\s*[:：-]\s*(?:完成(?:済み)?|完了(?:済み)?|リリース済み)[。.!]?$`)
+)
+
 // langMarkers maps a manifest/extension to a language label, checked in order.
 var langMarkers = []struct{ file, lang string }{
 	{"go.mod", "go"},
@@ -64,11 +72,7 @@ func Collect(absDir string) model.Signals {
 
 	if b, err := os.ReadFile(filepath.Join(absDir, "README.md")); err == nil {
 		s.HasReadme = true
-		low := strings.ToLower(string(b))
-		if strings.Contains(string(b), "完成") || strings.Contains(low, "done") ||
-			strings.Contains(low, "complete") || strings.Contains(low, "released") {
-			s.DoneKeyword = true
-		}
+		s.DoneKeyword = hasExplicitDoneMarker(string(b))
 	}
 
 	// CLAUDE.md は、ユーザーがそのプロジェクト専用に Claude の指示を整備した印＝
@@ -82,6 +86,29 @@ func Collect(absDir string) model.Signals {
 
 	s.LastActivityUnix = lastActivity(absDir, g.LastCommitUnix)
 	return s
+}
+
+// hasExplicitDoneMarker deliberately ignores ordinary prose containing words
+// such as "done" or "completed". Those words commonly occur in shell loops,
+// workflow directory names, and instructions, none of which prove that the
+// project itself is complete.
+func hasExplicitDoneMarker(text string) bool {
+	for _, raw := range strings.Split(text, "\n") {
+		line := strings.TrimSpace(raw)
+		if line == "" {
+			continue
+		}
+		isHeading := strings.HasPrefix(line, "#")
+		heading := strings.TrimSpace(strings.TrimLeft(line, "#"))
+		if readmeStatusDoneRe.MatchString(line) ||
+			readmeProjectDoneRe.MatchString(line) ||
+			readmeJapaneseDoneRe.MatchString(line) ||
+			readmeJapaneseStatusDoneRe.MatchString(line) ||
+			(isHeading && (readmeHeadingDoneRe.MatchString(heading) || readmeJapaneseDoneRe.MatchString(heading))) {
+			return true
+		}
+	}
+	return false
 }
 
 // extLang maps a source-file extension to a language label.

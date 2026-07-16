@@ -103,3 +103,28 @@ func TestCollect_SpecsPlansProgress(t *testing.T) {
 		t.Fatalf("readme: hasReadme=%v doneKeyword=%v", s.HasReadme, s.DoneKeyword)
 	}
 }
+
+func TestCollect_DoneKeywordRequiresAnExplicitMarker(t *testing.T) {
+	tests := []struct {
+		name   string
+		readme string
+		want   bool
+	}{
+		{name: "Japanese completion line", readme: "# Tool\n\n完成しました。\n", want: true},
+		{name: "English status", readme: "# Tool\n\nStatus: complete\n", want: true},
+		{name: "project complete heading", readme: "# Tool\n\n## Project complete\n", want: true},
+		{name: "shell loop terminator", readme: "```sh\nfor x in a b; do\n  echo $x\ndone\n```\n", want: false},
+		{name: "workflow directory", readme: "Move the item into `08 completed`.\n", want: false},
+		{name: "ordinary prose", readme: "Run cleanup when the test is done.\n", want: false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			write(t, filepath.Join(dir, "README.md"), tt.readme)
+			write(t, filepath.Join(dir, "main.go"), "package main")
+			if got := Collect(dir).DoneKeyword; got != tt.want {
+				t.Fatalf("DoneKeyword = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}

@@ -23,6 +23,7 @@ func TestClassify_Ladder(t *testing.T) {
 		{"⑤ pre-merge", model.Signals{PlanCount: 1, HasProgress: true, TasksTotal: 5, TasksComplete: 5, AllComplete: true, OnFeatureBranch: true, Branch: "feat/x", LastActivityUnix: now}, model.StageCoding, SubReview},
 		{"⑥ done merged", model.Signals{PlanCount: 1, HasProgress: true, TasksTotal: 5, TasksComplete: 5, AllComplete: true, Branch: "main", HasCode: true, LastActivityUnix: now}, model.StageDone, SubDone},
 		{"④ plan+code no sdd", model.Signals{PlanCount: 1, HasCode: true, LastActivityUnix: now}, model.StageCoding, SubImpl},
+		{"④ spec+code no plan", model.Signals{SpecCount: 1, HasCode: true, LastActivityUnix: now}, model.StageCoding, SubImpl},
 		{"⑥ mature idle no sp", model.Signals{IsGitRepo: true, HasCode: true, CommitCount: 50, HasReadme: true, LastActivityUnix: now - 60*day}, model.StageDone, SubDone},
 		// 全タスク完了だが明示マーカー「ALL TASKS COMPLETE」が無いケース（実データの Game/lecshare 等）
 		{"⑦ all-by-count merged active", model.Signals{HasProgress: true, TasksTotal: 9, TasksComplete: 9, ReadyToMerge: true, HasFinalfix: true, Branch: "main", HasCode: true, CommitCount: 28, LastActivityUnix: now, LastCommitUnix: now}, model.StageDone, SubMaint},

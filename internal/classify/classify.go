@@ -63,7 +63,9 @@ func classifyBase(s model.Signals, nowUnix int64) model.Result {
 	if s.HasProgress && !allDone {
 		return model.Result{Stage: model.StageCoding, SubStage: SubImpl, Confidence: model.ConfHigh}
 	}
-	if s.PlanCount > 0 && s.HasCode {
+	// A spec describes intended work, but code beside it proves implementation
+	// has already started even when no separate plan document was written.
+	if s.HasCode && (s.PlanCount > 0 || s.SpecCount > 0) {
 		return model.Result{Stage: model.StageCoding, SubStage: SubImpl, Confidence: model.ConfMedium}
 	}
 	// コードはあるが superpowers成果物が無く、完成の手掛かりも無い → 進行中と推測（確信度低）。

@@ -37,3 +37,15 @@ func TestParseProgress_Empty(t *testing.T) {
 		t.Fatalf("empty: got %+v", got)
 	}
 }
+
+func TestParseProgress_RealLedgerVariants(t *testing.T) {
+	text := `# Progress
+- [x] Task 1: parser implementation — complete
+- Task 2: test coverage — complete
+- Task 3: final review — in-progress
+`
+	got := ParseProgress(text)
+	if got.Total != 3 || got.Complete != 2 {
+		t.Fatalf("got total=%d complete=%d, want 3/2", got.Total, got.Complete)
+	}
+}
