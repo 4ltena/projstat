@@ -46,6 +46,8 @@ flowchart LR
   `manifest.json`、`src/` 配下のソースを見つけてコード持ちと判定。
 - **Claude Code のセッションビュー** — フックが送るイベントから、各セッションが「許可待ち」
   「こちらの番」「応答中」のどれなのかを導出し、緊急度順に並べる。SSE でリアルタイムに更新。
+- **埋め込みコンソール** — プロジェクトのカードから HANDOFF と過去の対話を確認し、最新の
+  Claude セッション、別の Claude/Codex セッション、またはシェルをブラウザ内で開く。
 - **デスクトップ通知** — 人間の介入が必要になった瞬間に OS のバナーを出す。会話の本文は
   ディスクへ書かず、通知にだけ載せる。
 - **単一バイナリ** — UI（HTML/CSS/JS）はバイナリに埋め込み済み。Go 以外の依存・ランタイム不要。
@@ -131,6 +133,7 @@ go build -o projstat .
 |---|---|
 | `-root <dir>` | スキャンルートを指定（最優先） |
 | `-no-browser` | 起動時にブラウザを自動オープンしない |
+| `-no-terminal` | 埋め込み端末を無効にする |
 | `-version` / `-v` | バージョンを表示して終了 |
 
 ### サブコマンド
@@ -141,6 +144,8 @@ go build -o projstat .
 | `projstat hooks uninstall` | 登録したフックを取り除く |
 | `projstat hooks status` | 登録済みのフック数を表示する |
 | `projstat purge --yes` | 記録したイベントログをすべて削除する |
+| `projstat sessions [-json]` | Claude/Codex のトランスクリプト索引を確認する |
+| `projstat classify [-json]` | 各プロジェクトの分類結果と根拠シグナルを確認する |
 
 ## 設定 (`projects.toml`)
 
@@ -151,6 +156,14 @@ go build -o projstat .
 ```toml
 [settings]
 port = 7777          # 配信ポート（既定 7777, 127.0.0.1 のみ）
+
+[settings.terminal]
+enabled = true       # false で埋め込み端末を無効化
+max = 8              # 同時端末数
+idle_minutes = 60    # 未接続かつ無出力の端末を回収するまでの分数
+
+[settings.transcripts]
+titles = true        # false なら会話タイトルを盤へ出さない
 
 [[project]]
 path = "my-cli-tool"   # ルートからの相対パス（必須）
@@ -167,6 +180,46 @@ stage_override = ""    # 自動判定の上書き: "planning"/"coding"/"done"
 `.superpowers`, `CLAUDE.md` など）を持てばプロジェクトとして登録。持たなければ
 **カテゴリ**とみなし、その直下の子をスキャンする。`.git` 等の隠しディレクトリや
 `node_modules` はスキップ。
+
+## 埋め込みコンソール
+
+プロジェクトビューでカードを押すと、右ペインに HANDOFF の冒頭と過去のセッション一覧が出る。
+既定では、そのプロジェクトで最後に使った Claude セッションをプロジェクトのルートで
+`claude --resume` する。セレクタから別の Claude/Codex セッションや新規セッション、ログインシェルへ
+切り替えられる。ペインを閉じても PTY はサーバ側で生き続け、同じ端末へ再接続できる。
+
+セッション一覧は `~/.claude/projects` と `~/.codex/sessions` を読み、各トランスクリプト内の cwd を
+`projects.toml` のプロジェクトへ対応づけて作る。索引と会話タイトルはメモリにだけ保持し、projstat
+自身はトランスクリプトを保存・変更しない。タイトルを盤へ出したくない場合は、次のように設定する。
+
+```toml
+[settings.transcripts]
+titles = false
+```
+
+### 端末のセキュリティ
+
+埋め込み端末は読み取り専用機能ではない。プロジェクトのルートでシェルとエージェントを起動する。
+projstat は次の境界で端末 API を守る。
+
+- `127.0.0.1` だけで待ち受け、Host ヘッダを検証する。
+- 端末の作成と WebSocket 接続に、状態ディレクトリの `token` に保存した 32 バイトのトークンを
+  要求する。ファイルの権限は 0600。
+- ブラウザからの端末操作では Origin を検証する。WebSocket はブラウザの同一オリジンポリシーや
+  CORS だけでは防御されないため、この検証が無ければ閲覧中の別ページからシェルを操作されうる。
+- ブラウザから cwd を受け取らない。プロジェクトキーから、サーバが設定済みのパスを引く。
+
+端末を使わない場合は `-no-terminal` を付けるか、設定で無効にする。Windows では PTY を起動せず、
+セッションビューとプロジェクトビューだけが動く。
+
+```toml
+[settings.terminal]
+enabled = false
+```
+
+既定の上限は同時8端末、スクロールバックは各64 KiB、未接続かつ無出力の端末は60分で回収する。
+`max` と `idle_minutes` は `[settings.terminal]` で変更できる。SIGINT/SIGTERM を受けると、projstat は
+すべての子プロセスを終了してから停止する。
 
 ## Claude Code のフック連携
 
@@ -285,6 +338,10 @@ projstat purge --yes       # イベントログをすべて削除
   検証するので、外部の Web ページが DNS 名を `127.0.0.1` へ向けて盤を読み出すこともできない。
 - **会話の内容は記録しない**: イベントログに載るのはイベント名・時刻・セッションID・
   プロンプトID・作業ディレクトリ・ブランチ名だけ（[保存するもの、保存しないもの](#保存するもの保存しないもの)参照）。
+- **トランスクリプト索引はメモリだけに置く**: Claude/Codex の既存ファイルを読み、タイトルを表示するが、
+  projstat 自身はコピーを保存しない。`titles = false` でタイトル表示を止められる。
+- **端末 API をトークンと Origin で守る**: 埋め込み端末はシェルを起動するため、読み取り API より
+  強い認証境界を持つ。詳細は[端末のセキュリティ](#端末のセキュリティ)を参照。
 - **`notify_cmd` に通知本文を埋め込まない**: 設定したコマンドは `sh -c` で実行するが、通知の
   タイトルと本文はコマンド文字列に置換せず、環境変数 `$PROJSTAT_TITLE` / `$PROJSTAT_BODY` で渡す。
   本文には Claude の応答が載るため、置換方式だと応答に含まれる引用符がシェルの解釈を抜け出し、
@@ -304,10 +361,11 @@ projstat purge --yes       # イベントログをすべて削除
 
 ## アーキテクチャ
 
-projstat は二層構造で動く。走査層（`config` → `scan` → `classify`）がプロジェクトの母集合と段階を
-決め、イベント層（`hook` → `eventstore` → `session`）がセッションの現在状態を重ねる。イベントは
-段階判定に一切書き込まない。サーバはリクエストの中でスキャンせず、stat の指紋が動いたプロジェクト
-だけを再計算する。設計の詳細は [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) を参照。
+projstat は四層構造で動く。走査層がプロジェクトの母集合と段階を決め、イベント層が現在のセッション
+状態を重ねる。索引層は Claude/Codex の過去の対話を読み取り専用で対応づけ、端末層は生きている
+PTY とスクロールバックを所有する。イベント・索引・端末の各層は段階判定へ書き込まない。サーバは
+リクエストの中でスキャンせず、stat の指紋が動いたプロジェクトだけを再計算する。設計の詳細は
+[`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) を参照。
 
 ## 開発
 
@@ -331,6 +389,9 @@ go vet ./...         # 静的解析
 | `internal/desktopnotify` | OS ごとのデスクトップ通知 |
 | `internal/session` | イベント列 → セッション状態（純関数） |
 | `internal/hooksetup` | `~/.claude/settings.json` の非破壊マージ |
+| `internal/transcript` | Claude/Codex のトランスクリプト索引とプロジェクトへの対応づけ |
+| `internal/handoff` | HANDOFF 冒頭の安全な読み出し |
+| `internal/term` | PTY の生成・再接続・スクロールバック・寿命管理 |
 | `internal/broadcast` | SSE のファンアウト（非ブロッキング送信） |
 | `internal/server` | HTTP サーバ、キャッシュ、指紋ティック、各 API |
 | `internal/model` | パッケージ間で共有する型 |

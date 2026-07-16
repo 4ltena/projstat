@@ -1,22 +1,26 @@
 # アーキテクチャ
 
-projstat は二層構造で動く。**走査層**（`config` → `scan` → `classify`）がプロジェクトの母集合と
-段階を決め、**イベント層**（`hook` → `eventstore` → `session`）がそこにセッションの現在状態を
-重ねる。イベントは段階判定に一切書き込まない。段階の供給源は走査層だけである。
+projstat は四層構造で動く。**走査層**（`config` → `scan` → `classify`）がプロジェクトの母集合と
+段階を決め、**イベント層**（`hook` → `eventstore` → `session`）が現在のセッション状態を重ねる。
+**索引層**（`transcript`）は Claude/Codex の過去の対話をメモリ上でプロジェクトへ対応づけ、
+**端末層**（`term`）は生きている PTY とスクロールバックを所有する。イベント・索引・端末の各層は
+段階判定に書き込まない。段階の供給源は走査層だけである。
 
-状態の所有者は3つあり、それぞれ再計算の契機が違う。
+状態の所有者は5つあり、それぞれ再計算の契機が違う。
 
 | 状態 | 所有者 | 再計算の契機 |
 |---|---|---|
 | 設定（`projects.toml`） | サーバのメモリ | 起動時に1回だけ |
 | プロジェクトの段階 | サーバのキャッシュ（`internal/server/cache.go`） | 1秒ごとの stat 指紋の変化と、30秒ごとの全件スイープ |
 | セッションの状態 | イベントログ（追記専用 JSONL） | 1秒ごとにログを読み直して導出 |
+| 過去の対話の索引 | サーバのメモリ | 起動時と5秒ごと。`(path, mtime, size)` が変わったファイルだけ再読込 |
+| 生きている端末 | `term.Manager` のメモリと子プロセス | API 操作、子の終了、5秒ごとの無操作回収、サーバ停止 |
 
 サーバはイベントログを**読むだけ**で、書かない。書くのは `projstat hook` を名乗るフックプロセス
 だけである。この分離により、ダッシュボードが起動していなくてもイベントは失われず、フックが
 失敗してもダッシュボードは段階判定を続ける。
 
-## 二層のデータフロー
+## 四層のデータフロー
 
 ```mermaid
 flowchart TB
@@ -30,14 +34,24 @@ flowchart TB
         hk --> dn["desktopnotify — OS のバナー"]
         es --> se["session.Derive — 読み出し時に状態を導出"]
     end
+    subgraph INDEX["索引層 — 過去の対話を読み取り専用で対応づける"]
+        ct["~/.claude/projects / ~/.codex/sessions"] --> ti["transcript.Index — cwd / 移動 / ファイル言及"]
+    end
+    subgraph TERM["端末層 — PTY の寿命を所有する"]
+        tm["term.Manager — 上限 / scrollback / 回収"] --> pty["Claude / Codex / login shell"]
+    end
     cl --> cache["server.cache — 指紋つきのプロジェクト表"]
     se --> cache
-    cache --> api["/api/projects, /api/sessions, /api/stream"]
-    api --> ui["web/app.js — セッションビュー / プロジェクトビュー"]
+    cache --> api["読み取り API / SSE"]
+    ti --> api
+    api --> ui["web/app.js — 盤 / 詳細ペイン"]
+    ui -->|"Bearer token + Origin"| tm
+    tm -->|"base64 JSON over WebSocket"| ui
 ```
 
-ブラウザとサーバの境界は `/api/projects` が返す `[]model.Project` と、`/api/sessions` が返す
-セッション一覧の2つ。`/api/stream` は両方をまとめた1つの JSON を SSE で流す。
+読み取り境界は `/api/projects`、`/api/sessions`、`/api/transcripts`、`/api/handoff` である。
+`/api/stream` はプロジェクトと現在セッションをまとめた JSON を SSE で流す。プロセスを起こす
+`/api/term` と端末 WebSocket だけは、読み取り API より強いトークンと Origin の境界を持つ。
 
 ## 走査層
 
@@ -85,7 +99,7 @@ flowchart TB
 | `.superpowers/sdd/finalfix-report.md` | 存在の有無 |
 | git (`scan/git.go`) | リポジトリか・コミット数・最終コミット時刻・ブランチ・dirty |
 | マニフェスト / 拡張子 | 言語ラベルと「コード持ち」判定 |
-| `README.md` | 存在と「完成」系キーワード（done/complete/released）の有無 |
+| `README.md` | 存在と、ステータス行・見出し等に書かれた明示的な完成マーカー |
 | `CLAUDE.md` | 存在（実プロジェクトの強いシグナル） |
 
 ### git シグナル (`GitSignals`)
@@ -121,11 +135,11 @@ git の起動は1プロジェクトあたり5プロセスから、定常状態�
 
 1. **⑥/⑦ 完成** — progress があり全タスク完了、かつ feature ブランチでなく dirty でない。
    最近コミットがあれば ⑦（運用・メンテ）、なければ ⑥。確信度 **高**。
-2. **⑥ 完成（推測）** — superpowers 成果物は無いがコード持ちで、README の完成キーワード、
+2. **⑥ 完成（推測）** — superpowers 成果物は無いがコード持ちで、README の明示的な完成マーカー、
    または「main 等で安定 (≠feature, ≠dirty) かつコミット5件以上」のとき。確信度 **低**。
 3. **⑤ レビュー前** — progress で全完了だが feature ブランチ／dirty。確信度 **高**。
 4. **④ 実装中** — progress があり未完了。確信度 **高**。
-5. **④ 実装中** — plan があってコード持ち。確信度 **中**。
+5. **④ 実装中** — spec または plan があり、コードもある。確信度 **中**。
 6. **④ 実装中（推測）** — 成果物は無いがコード持ち。確信度 **低**
    （設計上「①アイデア」はコード無しに限るため、コード持ちはここへ落とす）。
 7. **③ プラン確定** — plan がある。確信度 **高**。
@@ -234,6 +248,94 @@ Claude の応答が載るため、文字列置換にすると応答に含まれ�
 その一例）、それらは marshal で消える。利用者の安全装置を黙って解除することになる。所有判定は
 コマンド文字列が `projstat hook` を含むかどうかで行う。書き込み前に必ずバックアップを取る。
 
+## 索引層 (`internal/transcript`)
+
+索引層は Claude Code と Codex が既に保存しているトランスクリプトを読み、過去の対話を
+`projects.toml` のプロジェクトへ対応づける。索引はメモリにだけ存在し、ファイルの作成・更新・
+削除を行わない。
+
+### 入力形式と除外
+
+- Claude Code は `~/.claude/projects/<slug>/<session-id>.jsonl` に書く。`slug` は cwd の `/` を
+  `-` に置換した非可逆な値なので、ディレクトリ名からプロジェクトを復元しない。各レコード内の
+  cwd を読む。`subagents/` 配下と、`entrypoint` が `sdk-py` / `sdk-cli` の対話を除外する。
+- Codex は `~/.codex/sessions/YYYY/MM/DD/rollout-*.jsonl` に書く。先頭の `session_meta` から
+  `id`、cwd、`thread_source`、`originator` を読む。`thread_source = subagent` と、`originator` が
+  `Claude Code` / `codex_exec` の対話を除外する。resume に渡すのは親の `session_id` ではなく `id`。
+
+タイトルは最初の人間の発話を空白で畳み、120文字で切る。ハーネスが挿入する
+`<system-reminder>` 等のブロックは除く。`[settings.transcripts] titles = false` なら API は
+タイトルを空にする。トランスクリプトの絶対パスは JSON に出さない。
+
+### 対応づけとキャッシュ
+
+対応づけは確からしさの順に3段で行う。
+
+1. トランスクリプト内の cwd を `config.ResolveProject` へ渡す。
+2. cwd がスキャンルート下の消滅済みディレクトリなら、一意な basename を持つ移動先を追う。
+3. どちらでも決まらない場合だけ、本文に現れる設定済みプロジェクトのパスから最大3件を推定する。
+
+`Index.Refresh` は `(path, mtime, size)` が変わったファイルだけを読み直す。`projects.toml` のパス一覧が
+変わった場合は、ファイルを再読込せず全セッションの対応づけだけをやり直す。サーバは起動前に1回
+同期 refresh し、その後は5秒ごとに更新する。
+
+## 端末層 (`internal/term`, `internal/server/term_api.go`)
+
+端末層は projstat で唯一、子プロセスを起動する層である。読み取り専用 API と同じ境界では守れない。
+
+### 脅威モデル
+
+| 攻撃経路 | 防御 |
+|---|---|
+| 外部ホストからの直接接続 | `127.0.0.1` だけで待ち受ける |
+| DNS リバインディング | Host ヘッダを loopback に限定する |
+| 別オリジンからの端末 API 操作 | 32バイトのトークンと Origin 検証 |
+| 別オリジンからの WebSocket | guard と `websocket.Accept` の両方で Origin を検証する。WebSocket は CORS とブラウザの同一オリジンポリシーだけでは拒否されない |
+| 同一マシンの別プロセス | 状態ディレクトリの `token` を 0600 で保存し、端末 API の全経路で要求する |
+| cwd を使った任意ディレクトリでの実行 | リクエストはプロジェクトキーだけを受け、サーバが設定済みパスを解決する |
+
+トークンは起動時に読み込むか生成し、ブラウザを開く URL に一度だけ載せる。UI はすぐに
+`sessionStorage` へ移し、`history.replaceState` で URL から消す。REST は
+`Authorization: Bearer`、ブラウザが任意ヘッダを付けられない WebSocket は `?t=` を使う。
+端末を使わない場合は `-no-terminal` または `[settings.terminal] enabled = false` で端末 API 自体を
+404にできる。
+
+### コマンドと ID
+
+セッション ID をシェル文字列へ連結しない。`sh -c script name arg` の位置パラメータ `$1` として渡す。
+
+```text
+claude: <shell> -lc 'exec claude --resume "$1"' projstat <session-id>
+codex:  <shell> -lc 'exec codex resume "$1"' projstat <session-id>
+shell:  <shell> -l
+```
+
+さらに ID を `^[A-Za-z0-9._][A-Za-z0-9._-]{0,127}$` で検証する。先頭の `-` を拒否するため、
+エージェント側で別のコマンドラインオプションとして解釈されない。
+
+### API と寿命
+
+| API | 役割 |
+|---|---|
+| `POST /api/term` | プロジェクト・エンジン・任意のセッション ID から PTY を作る |
+| `GET /api/term` | 生きている端末を列挙する |
+| `GET /api/term/{id}/ws` | 64 KiB の末尾を再送し、入出力と resize を双方向に流す |
+| `DELETE /api/term/{id}` | 指定した端末を終了する |
+
+入出力は任意のバイト列なので、WebSocket では base64 を載せた JSON フレームとして運ぶ。端末は
+ペインやブラウザを閉じても生かし、再接続時にスクロールバックを再送する。
+
+| 事象 | 挙動 |
+|---|---|
+| 同時端末が既定8件に到達 | 既存端末を殺さず 429 を返す |
+| 未接続かつ無出力が既定60分継続 | SIGHUP、5秒後に残っていれば SIGKILL |
+| 子プロセスが終了 | 終了コードを通知して台帳から外す |
+| SIGINT / SIGTERM | 全 PTY を終了し、子の終了を待ってからサーバを止める |
+
+Windows 版はビルドタグでスタブへ切り替わり、PTY を起動しない。盤と読み取り API は動作する。
+外部依存は `github.com/creack/pty`、`github.com/coder/websocket`、バイナリへ同梱する xterm.js と
+addon-fit の3系統である。
+
 ## サーバ (`internal/server`)
 
 サーバはリクエストの中でスキャンしない。再計算を所有するのは `Start` である。
@@ -243,6 +345,7 @@ Claude の応答が載るため、文字列置換にすると応答に含まれ�
 | 起動時 | 全プロジェクトを計算してキャッシュを温める（8ワーカー） |
 | 1秒ごと | stat 指紋を取り、動いたプロジェクトだけ再計算（4ワーカー） |
 | 1秒ごと | イベントログを読み直してセッションを導出 |
+| 5秒ごと | トランスクリプト索引を更新し、無操作端末を回収 |
 | 30秒ごと | 指紋を無視して全件を再計算（8ワーカー） |
 | 1時間ごと | 保持期間を過ぎたセグメントを削除 |
 
@@ -259,14 +362,16 @@ git をホットパスから追い出した理由はここにある。1プロジ
 完全に非ブロッキングで、購読者ごとのバッファは1。詰まっている購読者に対しては古いフレームを捨てて
 最新を入れ直す。遅い購読者がサーバを止めることはない。
 
-エンドポイントは `/api/projects`、`/api/sessions`、`/api/stream`（SSE）、`/api/meta`。待ち受けは
-`127.0.0.1` のみで、さらに Host ヘッダが loopback かを検証する。これが無いと、任意の Web ページが
-DNS 名を `127.0.0.1` へ向けるだけで利用者のプロジェクト一覧を読み出せてしまう。`/api/stream` は
-長寿命の接続なので `WriteTimeout` は設定しない。設定すれば接続が切れる。
+読み取りエンドポイントは `/api/projects`、`/api/sessions`、`/api/transcripts`、`/api/handoff`、
+`/api/stream`（SSE）、`/api/meta`。待ち受けは `127.0.0.1` のみで、さらに Host ヘッダが loopback かを
+検証する。これが無いと、任意の Web ページが DNS 名を `127.0.0.1` へ向けるだけで利用者の
+プロジェクト一覧を読み出せてしまう。`/api/stream` は長寿命の接続なので `WriteTimeout` は設定しない。
+端末 API のトークンと Origin 検証は、読み取り API へは課さない。
 
 ## UI (`web/`)
 
-`web/embed.go` が `//go:embed` で `index.html`・`style.css`・`app.js` をバイナリに同梱する。
+`web/embed.go` が `//go:embed` で `index.html`・`style.css`・`app.js`・xterm.js の固定版資産を
+バイナリに同梱する。
 ビューは2つあり、タブで切り替える。
 
 - **セッションビュー** — いま動いているセッションを緊急度順に並べる。静かなグループ
@@ -274,6 +379,9 @@ DNS 名を `127.0.0.1` へ向けるだけで利用者のプロジェクト一覧
 - **プロジェクトビュー** — 従来の3レーンのカンバン。フィルタ文字列と「低を表示」で絞り込み、
   最終アクティビティの降順で並べる。イベントはレーンにも並び順にも影響せず、生きたセッションを
   持つカードに LIVE バッジが付くだけである。
+- **詳細ペイン** — カードを押すと HANDOFF、過去の対話、xterm.js 端末を右側へ出す。HANDOFF は
+  Markdown として解釈せず、HTML エスケープしたプレーンテキストとして表示する。幅はドラッグで変え、
+  `localStorage` へ保存する。900 px 未満では全画面になる。
 
 すべての挿入値は `esc()` で HTML エスケープしてから描画する。
 
@@ -282,6 +390,10 @@ DNS 名を `127.0.0.1` へ向けるだけで利用者のプロジェクト一覧
 各パッケージに `_test.go` がある。`classify` と `session` は純関数なのでテーブル駆動で網羅し、
 `scan` と `eventstore` は一時ディレクトリに本物の git リポジトリやファイルを作って検証する。
 イベントストアの並行追記は 16 個の goroutine を実際に走らせ、行が裂けないことを確かめている。
+トランスクリプトのテストは実際の JSONL 形式を一時ディレクトリに作り、cwd の写像、移動追従、
+サブエージェント除外、キャッシュを確認する。端末のテストは実 PTY を起動し、上限、再接続、任意
+バイトの往復、Origin とトークンの拒否、`CloseAll` 後に子プロセスが残らないことを検証する。
+Windows 向けビルドでは PTY スタブがコンパイルできることを確認する。
 
 ```bash
 go test ./...

@@ -42,6 +42,7 @@ flowchart LR
 - **Confidence levels** — Each card carries a confidence rating (High / Medium / Low). By default, Low-confidence entries are hidden; a header toggle reveals them.
 - **Manifest-free code detection** — Even without `go.mod` or similar manifests, projstat detects raw `.js`/`.html` files, browser extension `manifest.json`, and sources under `src/` to flag a project as code-bearing.
 - **Claude Code session view** — Hook events are folded into a live status per session — blocked on you, your turn, or running — and sorted by urgency. Updates stream over SSE.
+- **Embedded console** — Open a project card to see its HANDOFF and past conversations, then run the latest Claude session, another Claude/Codex session, or a shell in the browser.
 - **Desktop notifications** — A banner fires the moment a session needs a human. Conversation text is never written to disk; it only ever reaches the notification.
 - **Single binary** — The UI (HTML/CSS/JS) is embedded in the binary. No runtime or extra dependencies beyond Go itself.
 
@@ -127,6 +128,7 @@ dashboard (default <http://127.0.0.1:7777>) in your browser.
 |---|---|
 | `-root <dir>` | Set the scan root (highest priority) |
 | `-no-browser` | Do not open the browser automatically on startup |
+| `-no-terminal` | Disable the embedded terminal |
 | `-version` / `-v` | Print version and exit |
 
 ### Subcommands
@@ -137,6 +139,8 @@ dashboard (default <http://127.0.0.1:7777>) in your browser.
 | `projstat hooks uninstall` | Remove the hooks projstat registered |
 | `projstat hooks status` | Show how many projstat hook entries are installed |
 | `projstat purge --yes` | Delete the entire event log |
+| `projstat sessions [-json]` | Inspect the Claude/Codex transcript index |
+| `projstat classify [-json]` | Inspect each classification and its raw signals |
 
 ## Configuration (`projects.toml`)
 
@@ -147,6 +151,14 @@ existing file). See [`projects.example.toml`](projects.example.toml) for a full 
 ```toml
 [settings]
 port = 7777          # listening port (default 7777, 127.0.0.1 only)
+
+[settings.terminal]
+enabled = true       # set false to disable the embedded terminal
+max = 8              # maximum concurrent terminals
+idle_minutes = 60    # reclaim an unattached, silent terminal after this many minutes
+
+[settings.transcripts]
+titles = true        # set false to hide conversation titles from the board
 
 [[project]]
 path = "my-cli-tool"   # path relative to root (required)
@@ -162,6 +174,49 @@ stage_override = ""    # override auto-detection: "planning" / "coding" / "done"
 `pyproject.toml`, `requirements.txt`, `README.md`, `docs/superpowers`, `.superpowers`,
 `CLAUDE.md`, etc.). Without a marker it is treated as a **category**, and its immediate children
 are scanned instead. Hidden directories (`.git`, etc.) and `node_modules` are skipped.
+
+## Embedded console
+
+Select a card in the project view to open a right-hand pane containing the start of its HANDOFF and
+its previous sessions. By default, projstat runs `claude --resume` for the most recent Claude session
+from that project's root. The selector can switch to another Claude/Codex session, start a new one,
+or open a login shell. Closing the pane leaves the PTY alive on the server so the browser can attach
+to the same terminal again.
+
+The session list is built by reading `~/.claude/projects` and `~/.codex/sessions`, then mapping the cwd
+stored inside each transcript to a project from `projects.toml`. The index and conversation titles
+exist in memory only; projstat neither saves nor modifies transcripts. Disable titles on the board
+when their contents should remain out of the UI:
+
+```toml
+[settings.transcripts]
+titles = false
+```
+
+### Terminal security
+
+The embedded terminal is not read-only. It starts shells and agents in a project directory. projstat
+protects the terminal API with the following boundaries:
+
+- The server listens on `127.0.0.1` only and validates the Host header.
+- Terminal creation and WebSocket connections require a 32-byte token stored in the state
+  directory's `token` file with mode 0600.
+- Browser requests that operate terminals must pass an Origin check. WebSockets are not protected by
+  the browser's same-origin policy or CORS alone; without this check, another page open in the browser
+  could drive the shell.
+- The browser never supplies a cwd. It sends a project key, and the server resolves the configured path.
+
+Pass `-no-terminal` or disable the feature in `projects.toml` when it is not needed. Windows does not
+start a PTY; the session and project views continue to work.
+
+```toml
+[settings.terminal]
+enabled = false
+```
+
+Defaults are eight concurrent terminals, 64 KiB of scrollback per terminal, and reclamation after
+60 minutes with no subscriber and no output. Configure `max` and `idle_minutes` under
+`[settings.terminal]`. On SIGINT or SIGTERM, projstat terminates every child process before exiting.
 
 ## Claude Code hooks
 
@@ -286,6 +341,10 @@ Each card displays a confidence level that reflects how certain the stage estima
 - **No conversation content is recorded**: the event log holds only the event name, timestamp,
   session ID, prompt ID, working directory, and branch name
   (see [What is stored, and what is not](#what-is-stored-and-what-is-not)).
+- **The transcript index stays in memory**: projstat reads existing Claude/Codex files and can display
+  titles, but never writes a copy. Set `titles = false` to hide titles.
+- **Token and Origin checks protect terminal APIs**: the embedded terminal starts a shell, so it has a
+  stronger authentication boundary than read-only APIs. See [Terminal security](#terminal-security).
 - **`notify_cmd` never has the notification text spliced into it**: the configured command runs under
   `sh -c`, but the title and body reach it through `$PROJSTAT_TITLE` and `$PROJSTAT_BODY` rather than
   string substitution. The body carries Claude's response text, and interpolating it would turn a
@@ -305,10 +364,11 @@ Each card displays a confidence level that reflects how certain the stage estima
 
 ## Architecture
 
-projstat runs in two layers. The scan layer (`config` → `scan` → `classify`) decides which projects
-exist and what stage each one is in; the event layer (`hook` → `eventstore` → `session`) annotates
-them with live session state. Events never write into the stage decision. The server does not scan
-inside a request: it recomputes only the projects whose stat fingerprint moved.
+projstat runs in four layers. The scan layer decides which projects exist and what stage each one is
+in; the event layer adds live session state. The index layer maps past Claude/Codex conversations in
+read-only memory, and the terminal layer owns live PTYs and their scrollback. The event, index, and
+terminal layers never write into the stage decision. The server does not scan inside a request: it
+recomputes only the projects whose stat fingerprint moved.
 For design details, see [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) (Japanese; English translation planned).
 
 ## Development
@@ -333,6 +393,9 @@ Key packages:
 | `internal/desktopnotify` | Per-OS desktop notifications |
 | `internal/session` | Events → session state (pure functions) |
 | `internal/hooksetup` | Non-destructive merge into `~/.claude/settings.json` |
+| `internal/transcript` | Index Claude/Codex transcripts and attribute them to projects |
+| `internal/handoff` | Read a bounded HANDOFF excerpt safely |
+| `internal/term` | Create and reattach PTYs; manage scrollback and lifetime |
 | `internal/broadcast` | SSE fan-out with non-blocking sends |
 | `internal/server` | HTTP server, project cache, fingerprint ticks, the API endpoints |
 | `internal/model` | Shared types across packages |
