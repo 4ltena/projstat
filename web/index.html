@@ -5,6 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>projstat — プロジェクト進捗</title>
   <link rel="stylesheet" href="style.css">
+  <link rel="stylesheet" href="vendor/xterm/xterm.css">
 </head>
 <body>
   <header>
@@ -21,26 +22,58 @@
     </div>
   </header>
 
-  <main id="sessions-view">
-    <p id="no-hook" class="hint" hidden>
-      Claude Code のフックが未導入です。<code>projstat hooks install</code> を実行して Claude Code を再起動してください。
-    </p>
-    <p id="unmapped" class="warn" hidden></p>
-    <table class="sessions">
-      <thead>
-        <tr><th>状態</th><th>プロジェクト</th><th>ブランチ</th><th>経過</th><th>直近のターン</th></tr>
-      </thead>
-      <tbody id="session-rows"></tbody>
-    </table>
-  </main>
+  <div class="board">
+    <main id="sessions-view">
+      <p id="no-hook" class="hint" hidden>
+        Claude Code のフックが未導入です。<code>projstat hooks install</code> を実行して Claude Code を再起動してください。
+      </p>
+      <p id="unmapped" class="warn" hidden></p>
+      <table class="sessions">
+        <thead>
+          <tr><th>状態</th><th>プロジェクト</th><th>ブランチ</th><th>経過</th><th>直近のターン</th></tr>
+        </thead>
+        <tbody id="session-rows"></tbody>
+      </table>
+    </main>
 
-  <main id="projects-view" hidden>
-    <section class="col" data-stage="planning"><h2>企画中</h2><div class="cards"></div></section>
-    <section class="col" data-stage="coding"><h2>コーディング中</h2><div class="cards"></div></section>
-    <section class="col" data-stage="done"><h2>完成済</h2><div class="cards"></div></section>
-  </main>
+    <main id="projects-view" hidden>
+      <section class="col" data-stage="planning"><h2>企画中</h2><div class="cards"></div></section>
+      <section class="col" data-stage="coding"><h2>コーディング中</h2><div class="cards"></div></section>
+      <section class="col" data-stage="done"><h2>完成済</h2><div class="cards"></div></section>
+    </main>
+
+    <div id="pane-resizer" class="pane-resizer" role="separator" aria-orientation="vertical" aria-label="詳細ペインの幅を変更" aria-valuemin="320" tabindex="0" hidden></div>
+    <aside id="pane" class="pane" hidden>
+      <header id="pane-head" class="pane-head" tabindex="0">
+        <div class="pane-title">
+          <span id="pane-name"></span>
+          <span id="pane-badge" class="badge"></span>
+        </div>
+        <div class="pane-details">
+          <div id="pane-path" class="pane-path"></div>
+          <div id="pane-context" class="pane-context"></div>
+        </div>
+        <button id="pane-close" class="pane-close" type="button" title="閉じる" aria-label="ペインを閉じる">×</button>
+      </header>
+
+      <section class="pane-handoff">
+        <h3>前回の到達点</h3>
+        <pre id="pane-handoff-text" class="handoff"></pre>
+      </section>
+
+      <section class="pane-sessions">
+        <label for="pane-session">対話</label>
+        <select id="pane-session"></select>
+        <button id="pane-open" class="primary" type="button">開く</button>
+      </section>
+
+      <section id="pane-term" class="pane-term" aria-label="埋め込み端末"></section>
+    </aside>
+  </div>
 
   <footer id="meta" class="ver"></footer>
+  <script src="vendor/xterm/xterm.js"></script>
+  <script src="vendor/xterm/addon-fit.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

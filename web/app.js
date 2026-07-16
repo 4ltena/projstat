@@ -1,3 +1,17 @@
+// projstat places the terminal token in the URL of the tab it opens. Move it
+// into per-tab storage immediately, then remove it from the address bar.
+function token() {
+  const u = new URL(location.href);
+  const t = u.searchParams.get("t");
+  if (t) {
+    sessionStorage.setItem("projstat_token", t);
+    u.searchParams.delete("t");
+    history.replaceState(null, "", u.pathname + u.search + u.hash);
+  }
+  return sessionStorage.getItem("projstat_token") || "";
+}
+
+const TOKEN = token();
 const STAGES = ["planning", "coding", "done"];
 const STATUS_LABEL = {
   blocked: "許可待ち",
@@ -12,6 +26,10 @@ let state = { projects: [], sessions: [], unmappedDirs: [] };
 let lastPayload = "";
 let view = "sessions";
 let frame = null;
+let pane = { project: null, sessions: [], handoff: null, generation: 0 };
+let termUI = null;
+let liveTermInfos = [];
+let terminalGeneration = 0;
 
 function apply(next) {
   // 同じ内容の再描画は捨てる。全再構築のたびに選択やホバーが飛ぶのを防ぐ。
@@ -127,7 +145,8 @@ function renderProjects() {
 
 function card(p) {
   const el = document.createElement("div");
-  el.className = "card";
+  el.className = pane.project === p.path ? "card selected" : "card";
+  el.dataset.project = p.path;
   const s = p.signals || {};
   const pct = s.tasksTotal ? Math.round((s.tasksComplete / s.tasksTotal) * 100) : 0;
   const bits = [];
@@ -140,14 +159,364 @@ function card(p) {
       <span class="name">${esc(p.name)}</span>
       ${p.category ? `<span class="cat">${esc(p.category)}</span>` : ""}
       ${p.live ? `<span class="live">LIVE</span>` : ""}
+      ${liveTermInfos.some(t => t.project === p.path) ? `<span class="term-on">端末</span>` : ""}
       <span class="badge ${esc(p.stage)}">${esc(p.subStage)}</span>
     </div>
     ${s.hasProgress ? `<div class="bar"><i style="width:${pct}%"></i></div>
       <div class="sig">${s.tasksComplete}/${s.tasksTotal} タスク完了</div>` : ""}
     <div class="sig">${bits.join(" / ")}</div>
     <div class="conf ${esc(p.confidence)}">確信度: ${esc(p.confidence)}</div>`;
+  el.addEventListener("click", () => openPane(p.path));
   return el;
 }
+
+async function openPane(key) {
+  const project = state.projects.find(p => p.path === key);
+  if (!project) return;
+
+  const generation = ++pane.generation;
+  terminalGeneration++;
+  disposeTerm();
+  pane.project = key;
+  pane.sessions = [];
+  pane.handoff = null;
+
+  document.getElementById("pane").hidden = false;
+  document.getElementById("pane-resizer").hidden = false;
+  document.getElementById("pane-name").textContent = project.name;
+  const badge = document.getElementById("pane-badge");
+  badge.textContent = project.subStage;
+  badge.className = `badge ${project.stage}`;
+  document.getElementById("pane-path").textContent = project.path;
+  const signals = project.signals || {};
+  document.getElementById("pane-context").textContent = [
+    signals.branch ? `branch ${signals.branch}` : "",
+    signals.dirty ? "未コミットあり" : "",
+  ].filter(Boolean).join(" / ");
+  const handoffEl = document.getElementById("pane-handoff-text");
+  handoffEl.className = "handoff empty";
+  handoffEl.textContent = "読み込み中…";
+  markSelected(key);
+
+  const getJSON = async (url, fallback) => {
+    try {
+      const response = await fetch(url);
+      return response.ok ? await response.json() : fallback;
+    } catch (err) {
+      console.error(`load failed: ${url}`, err);
+      return fallback;
+    }
+  };
+  const [sessions, handoff] = await Promise.all([
+    getJSON(`/api/transcripts?project=${encodeURIComponent(key)}`, []),
+    getJSON(`/api/handoff?project=${encodeURIComponent(key)}`, { found: false }),
+    refreshTerms(),
+  ]);
+
+  // A different card may have been selected while the requests were running.
+  if (pane.project !== key || pane.generation !== generation) return;
+  pane.sessions = sessions;
+  pane.handoff = handoff;
+  renderHandoff();
+  renderSessionSelect();
+  autoOpenTerminal();
+}
+
+function closePane() {
+  pane.project = null;
+  pane.generation++;
+  terminalGeneration++;
+  disposeTerm();
+  document.getElementById("pane").hidden = true;
+  document.getElementById("pane-resizer").hidden = true;
+  markSelected(null);
+}
+
+function markSelected(key) {
+  for (const el of document.querySelectorAll(".card")) {
+    el.classList.toggle("selected", el.dataset.project === key);
+  }
+}
+
+// HANDOFF is treated as plain text. Only heading lines receive a local style;
+// no Markdown parser is introduced into the dashboard.
+function renderHandoff() {
+  const el = document.getElementById("pane-handoff-text");
+  const handoff = pane.handoff;
+  if (!handoff || !handoff.found) {
+    el.className = "handoff empty";
+    el.textContent = "HANDOFF がまだありません。";
+    return;
+  }
+  el.className = "handoff";
+  el.innerHTML = handoff.text.split("\n").map(line =>
+    line.startsWith("#") ? `<span class="h">${esc(line)}</span>` : esc(line)
+  ).join("\n");
+}
+
+function renderSessionSelect() {
+  const select = document.getElementById("pane-session");
+  select.innerHTML = "";
+  for (const session of pane.sessions) {
+    const option = document.createElement("option");
+    option.value = `${session.engine}:${session.id}`;
+    const when = new Date(session.updatedAt).toLocaleString("ja-JP", {
+      month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit",
+    });
+    option.textContent = `${session.engine} ${when} ${session.title || "(無題)"}`;
+    select.appendChild(option);
+  }
+  for (const [value, label] of [
+    ["claude:", "＋ 新しい claude"],
+    ["codex:", "＋ 新しい codex"],
+    ["shell:", "zsh"],
+  ]) {
+    const option = document.createElement("option");
+    option.value = value;
+    option.textContent = label;
+    select.appendChild(option);
+  }
+}
+
+function disposeTerm() {
+  if (!termUI) return;
+  window.removeEventListener("resize", termUI.onResize);
+  if (termUI.ws) {
+    try { termUI.ws.close(); } catch (err) { console.debug("terminal websocket already closed", err); }
+  }
+  termUI.xterm.dispose();
+  termUI = null;
+  document.getElementById("pane-term").innerHTML = "";
+}
+
+function termUnsupported(message) {
+  const host = document.getElementById("pane-term");
+  host.innerHTML = "";
+  const note = document.createElement("div");
+  note.className = "unsupported";
+  note.textContent = message;
+  host.appendChild(note);
+}
+
+async function openTerminal(engine, sessionId) {
+  if (!pane.project) return;
+  if (!TOKEN) {
+    termUnsupported("端末は無効です。projstat が開いたタブからアクセスしてください。");
+    return;
+  }
+  if (typeof window.Terminal !== "function" || !window.FitAddon) {
+    termUnsupported("端末の表示資産を読み込めませんでした。");
+    return;
+  }
+
+  const project = pane.project;
+  const existing = liveTermInfos
+    .filter(term => term.project === project && term.engine === engine && term.sessionId === (sessionId || ""))
+    .sort((a, b) => new Date(b.startedAt) - new Date(a.startedAt))[0];
+  if (existing) {
+    attach(existing.id, project);
+    return;
+  }
+
+  const generation = ++terminalGeneration;
+  disposeTerm();
+
+  let response;
+  try {
+    response = await fetch("/api/term", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "Authorization": `Bearer ${TOKEN}` },
+      body: JSON.stringify({ project, engine, sessionId: sessionId || "" }),
+    });
+  } catch (err) {
+    if (generation === terminalGeneration) termUnsupported("端末 API に接続できませんでした。");
+    return;
+  }
+  if (generation !== terminalGeneration || pane.project !== project) return;
+  if (response.status === 429) {
+    termUnsupported("端末が上限に達しています。使っていない端末が回収されるまで待ってください。");
+    return;
+  }
+  if (response.status === 501) {
+    termUnsupported("この OS では埋め込み端末を利用できません。");
+    return;
+  }
+  if (!response.ok) {
+    termUnsupported(`端末を開けませんでした (${response.status})`);
+    return;
+  }
+
+  const { id } = await response.json();
+  liveTermInfos.push({ id, project, engine, sessionId: sessionId || "", startedAt: new Date().toISOString() });
+  attach(id, project, generation);
+  if (view === "projects") renderProjects();
+}
+
+function attach(id, project, generation = ++terminalGeneration) {
+  if (generation !== terminalGeneration || pane.project !== project) return;
+  if (typeof window.Terminal !== "function" || !window.FitAddon) {
+    termUnsupported("端末の表示資産を読み込めませんでした。");
+    return;
+  }
+  disposeTerm();
+
+  const host = document.getElementById("pane-term");
+  host.innerHTML = "";
+  const xterm = new window.Terminal({
+    fontSize: 12,
+    fontFamily: 'ui-monospace, SFMono-Regular, "SF Mono", Menlo, monospace',
+    theme: { background: "#0b0e14" },
+    scrollback: 5000,
+  });
+  const fit = new window.FitAddon.FitAddon();
+  xterm.loadAddon(fit);
+  xterm.open(host);
+  fit.fit();
+
+  const scheme = location.protocol === "https:" ? "wss" : "ws";
+  const ws = new WebSocket(`${scheme}://${location.host}/api/term/${encodeURIComponent(id)}/ws?t=${encodeURIComponent(TOKEN)}`);
+  ws.onopen = () => {
+    ws.send(JSON.stringify({ t: "resize", cols: xterm.cols, rows: xterm.rows }));
+    xterm.focus();
+  };
+  ws.onmessage = event => {
+    let frame;
+    try { frame = JSON.parse(event.data); } catch (err) { return; }
+    if (frame.t === "out") {
+      const binary = atob(frame.d);
+      const bytes = new Uint8Array(binary.length);
+      for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+      xterm.write(bytes);
+    } else if (frame.t === "exit") {
+      xterm.write(`\r\n\x1b[2m[終了: ${frame.code}]\x1b[0m\r\n`);
+    }
+  };
+
+  xterm.onData(data => {
+    if (ws.readyState !== WebSocket.OPEN) return;
+    const bytes = new TextEncoder().encode(data);
+    let binary = "";
+    for (const byte of bytes) binary += String.fromCharCode(byte);
+    ws.send(JSON.stringify({ t: "in", d: btoa(binary) }));
+  });
+
+  const onResize = () => {
+    if (!termUI || termUI.id !== id) return;
+    fit.fit();
+    if (ws.readyState === WebSocket.OPEN) {
+      ws.send(JSON.stringify({ t: "resize", cols: xterm.cols, rows: xterm.rows }));
+    }
+  };
+  window.addEventListener("resize", onResize);
+  termUI = { id, xterm, fit, ws, project, onResize };
+}
+
+function autoOpenTerminal() {
+  const select = document.getElementById("pane-session");
+  const latestClaude = pane.sessions.find(session => session.engine === "claude");
+  if (latestClaude) select.value = `claude:${latestClaude.id}`;
+  else select.value = "claude:";
+  openTerminal("claude", latestClaude ? latestClaude.id : "");
+}
+
+async function refreshTerms() {
+  if (!TOKEN) return;
+  try {
+    const response = await fetch("/api/term", { headers: { "Authorization": `Bearer ${TOKEN}` } });
+    if (!response.ok) return;
+    liveTermInfos = await response.json();
+  } catch (err) {
+    console.debug("terminal list unavailable", err);
+  }
+}
+
+function clampPaneWidth(width) {
+  return Math.min(Math.max(width, 320), Math.max(320, window.innerWidth * 0.5));
+}
+
+function setPaneWidth(width) {
+  const clamped = clampPaneWidth(width);
+  document.documentElement.style.setProperty("--pane-w", `${clamped}px`);
+  const handle = document.getElementById("pane-resizer");
+  handle.setAttribute("aria-valuenow", String(Math.round(clamped)));
+  handle.setAttribute("aria-valuemax", String(Math.round(Math.max(320, window.innerWidth * 0.5))));
+  return clamped;
+}
+
+function restorePaneWidth() {
+  try {
+    const saved = Number(localStorage.getItem("projstat_pane_width"));
+    setPaneWidth(Number.isFinite(saved) && saved > 0 ? saved : 520);
+  } catch (err) {
+    console.debug("pane width storage unavailable", err);
+    setPaneWidth(520);
+  }
+}
+
+function enablePaneResize() {
+  const handle = document.getElementById("pane-resizer");
+  const paneEl = document.getElementById("pane");
+  let drag = null;
+
+  handle.addEventListener("pointerdown", event => {
+    if (window.innerWidth <= 900) return;
+    drag = { x: event.clientX, width: paneEl.getBoundingClientRect().width };
+    handle.setPointerCapture(event.pointerId);
+    document.body.classList.add("resizing-pane");
+  });
+  handle.addEventListener("pointermove", event => {
+    if (!drag) return;
+    setPaneWidth(drag.width + drag.x - event.clientX);
+    if (termUI) termUI.fit.fit();
+  });
+  const finish = event => {
+    if (!drag) return;
+    drag = null;
+    document.body.classList.remove("resizing-pane");
+    if (handle.hasPointerCapture(event.pointerId)) handle.releasePointerCapture(event.pointerId);
+    try {
+      localStorage.setItem("projstat_pane_width", String(paneEl.getBoundingClientRect().width));
+    } catch (err) {
+      console.debug("pane width storage unavailable", err);
+    }
+  };
+  handle.addEventListener("pointerup", finish);
+  handle.addEventListener("pointercancel", finish);
+  handle.addEventListener("keydown", event => {
+    if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+    event.preventDefault();
+    const delta = event.key === "ArrowLeft" ? 40 : -40;
+    const width = setPaneWidth(paneEl.getBoundingClientRect().width + delta);
+    try {
+      localStorage.setItem("projstat_pane_width", String(width));
+    } catch (err) {
+      console.debug("pane width storage unavailable", err);
+    }
+    if (termUI) termUI.fit.fit();
+  });
+}
+
+function editableTarget(target) {
+  return target instanceof Element && (target.matches("input, select, textarea") || target.isContentEditable);
+}
+
+document.addEventListener("keydown", event => {
+  const target = event.target instanceof Element ? event.target : null;
+  if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") {
+    event.preventDefault();
+    document.getElementById("filter").focus();
+    return;
+  }
+  if (event.key === "/" && !event.metaKey && !event.ctrlKey && !event.altKey && !editableTarget(target) && !target?.closest(".xterm")) {
+    event.preventDefault();
+    document.getElementById("filter").focus();
+    return;
+  }
+  if (event.key === "Escape" && pane.project && target?.closest("#pane-head")) {
+    event.preventDefault();
+    closePane();
+  }
+});
 
 function since(unix) {
   const sec = Math.max(0, Math.floor(Date.now() / 1000 - unix));
@@ -172,6 +541,7 @@ function esc(s) { return String(s).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<":
 for (const btn of document.querySelectorAll(".tab")) {
   btn.addEventListener("click", () => {
     view = btn.dataset.view;
+    if (view !== "projects" && pane.project) closePane();
     for (const b of document.querySelectorAll(".tab")) b.classList.toggle("active", b === btn);
     document.body.classList.toggle("view-projects", view === "projects");
     render();
@@ -180,9 +550,22 @@ for (const btn of document.querySelectorAll(".tab")) {
 document.getElementById("rescan").addEventListener("click", load);
 document.getElementById("filter").addEventListener("input", render);
 document.getElementById("lowconf").addEventListener("change", render);
+document.getElementById("pane-close").addEventListener("click", closePane);
+document.getElementById("pane-open").addEventListener("click", () => {
+  const value = document.getElementById("pane-session").value;
+  const separator = value.indexOf(":");
+  openTerminal(value.slice(0, separator), value.slice(separator + 1));
+});
+document.getElementById("pane-session").addEventListener("change", () => {
+  document.getElementById("pane-open").click();
+});
 
 // 経過時間は1秒ごとに動かす。イベントが来なくても「5分前」が古びないように。
 setInterval(() => { if (view === "sessions") renderSessions(); }, 1000);
+setInterval(async () => {
+  await refreshTerms();
+  if (view === "projects") renderProjects();
+}, 5000);
 
 async function loadMeta() {
   try {
@@ -198,3 +581,6 @@ async function loadMeta() {
 loadMeta();
 load();
 connect();
+refreshTerms();
+restorePaneWidth();
+enablePaneResize();

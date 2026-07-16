@@ -5,10 +5,11 @@
         --blocked:#f7768e; --failed:#ff9e64; --waiting:#e0af68;
         --running:#7aa2f7; --idle:#8b93a3; }
 * { box-sizing: border-box; }
-body { margin:0; font:14px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace;
+body { margin:0; min-height:100vh; display:flex; flex-direction:column;
+       font:14px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace;
        background:var(--bg); color:var(--fg); }
 header { display:flex; align-items:center; gap:1rem; padding:.8rem 1.2rem;
-         border-bottom:1px solid var(--line); position:sticky; top:0; background:var(--bg); }
+         border-bottom:1px solid var(--line); position:sticky; top:0; z-index:10; background:var(--bg); }
 header h1 { font-size:1.1rem; margin:0; }
 .tabs { display:flex; gap:.4rem; align-items:center; }
 .tab { font:inherit; opacity:.65; }
@@ -84,4 +85,62 @@ table.sessions tbody tr:hover { background:var(--card); }
   padding: 12px;
   opacity: 0.5;
   font-size: 12px;
+}
+
+/* 盤とペインの2カラム。ペインはカードを選ぶまで閉じている。 */
+.board { display:flex; align-items:stretch; flex:1 1 auto; min-height:0; }
+.board > main { flex:1 1 auto; min-width:0; }
+
+.pane {
+  flex:0 0 var(--pane-w, 520px);
+  display:flex;
+  flex-direction:column;
+  min-width:320px;
+  max-width:50vw;
+  background:#12151c;
+}
+.pane[hidden] { display:none; }
+.pane-resizer { flex:0 0 5px; cursor:col-resize; touch-action:none; background:var(--line); }
+.pane-resizer:hover, body.resizing-pane .pane-resizer { background:#2b6cb0; }
+.pane-resizer[hidden] { display:none; }
+body.resizing-pane { cursor:col-resize; user-select:none; }
+
+.pane-head { position:static; display:grid; grid-template-columns:minmax(0, auto) minmax(0, 1fr) auto;
+             align-items:center; gap:.5rem; padding:.6rem .8rem; border-bottom:1px solid var(--line);
+             background:#12151c; }
+.pane-title { display:flex; align-items:center; min-width:0; gap:.5rem; font-weight:600; }
+.pane-title .badge { margin-left:0; white-space:nowrap; }
+.pane-details { min-width:0; }
+.pane-path { min-width:0; font-size:.75rem; color:var(--mut); overflow:hidden;
+             text-overflow:ellipsis; white-space:nowrap; }
+.pane-context { min-height:1em; font-size:.7rem; color:var(--mut); }
+.pane-close { background:none; border:0; color:inherit; font-size:1.1rem; cursor:pointer; opacity:.7; }
+.pane-close:hover { opacity:1; }
+
+.pane-handoff { padding:.6rem .8rem; border-bottom:1px solid var(--line); max-height:12rem; overflow:auto; }
+.pane-handoff h3 { margin:0 0 .3rem; font-size:.75rem; color:var(--mut); font-weight:600; }
+.handoff { margin:0; font:inherit; font-size:.78rem; line-height:1.5; white-space:pre-wrap; word-break:break-word; }
+.handoff .h { font-weight:700; }
+.handoff.empty { color:var(--mut); }
+
+.pane-sessions { display:flex; align-items:center; gap:.5rem; padding:.5rem .8rem;
+                 border-bottom:1px solid var(--line); }
+.pane-sessions label { font-size:.75rem; color:var(--mut); }
+.pane-sessions select { flex:1 1 auto; min-width:0; background:var(--card); color:inherit;
+                        border:1px solid var(--line); border-radius:4px; padding:.3rem; }
+.pane-sessions .primary { background:#2b6cb0; color:#fff; border:0; border-radius:4px;
+                          padding:.35rem .8rem; cursor:pointer; }
+
+.pane-term { flex:1 1 auto; min-height:20rem; padding:.3rem; background:#0b0e14; overflow:hidden; }
+.pane-term .xterm { height:100%; }
+.pane-term .unsupported { padding:1rem; font-size:.8rem; color:var(--mut); }
+
+.card { cursor:pointer; }
+.card.selected { outline:2px solid #2b6cb0; }
+.card .term-on { font-size:.65rem; padding:0 .3rem; border-radius:3px;
+                 background:#276749; color:#c6f6d5; }
+
+@media (max-width:900px) {
+  .pane { position:fixed; inset:0; z-index:20; max-width:none; min-width:0; }
+  .pane-resizer { display:none; }
 }
