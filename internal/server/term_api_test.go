@@ -102,7 +102,7 @@ func TestOpenTerminalReportsCreationAndReuse(t *testing.T) {
 	t.Cleanup(mgr.CloseAll)
 	s := New(root, nil, cfg, Meta{}, Options{Terms: mgr})
 
-	var firstID string
+	var firstID, firstLease, secondLease string
 	for i, wantCreated := range []bool{true, false} {
 		req := httptest.NewRequest(http.MethodPost, "/api/term", strings.NewReader(`{"project":"p","engine":"shell"}`))
 		rr := httptest.NewRecorder()
@@ -111,8 +111,9 @@ func TestOpenTerminalReportsCreationAndReuse(t *testing.T) {
 			t.Fatalf("call %d: status = %d, body = %s", i+1, rr.Code, rr.Body.String())
 		}
 		var opened struct {
-			ID      string `json:"id"`
-			Created bool   `json:"created"`
+			ID           string `json:"id"`
+			Created      bool   `json:"created"`
+			CleanupLease string `json:"cleanupLease"`
 		}
 		if err := json.Unmarshal(rr.Body.Bytes(), &opened); err != nil {
 			t.Fatal(err)
@@ -122,9 +123,46 @@ func TestOpenTerminalReportsCreationAndReuse(t *testing.T) {
 		}
 		if i == 0 {
 			firstID = opened.ID
+			firstLease = opened.CleanupLease
+			if firstLease == "" {
+				t.Fatal("new terminal response has no cleanup lease")
+			}
 		} else if opened.ID != firstID {
 			t.Errorf("call %d: id = %q, want reused %q", i+1, opened.ID, firstID)
+		} else {
+			secondLease = opened.CleanupLease
+			if secondLease == "" || secondLease == firstLease {
+				t.Errorf("reused terminal lease = %q, want an independent lease", secondLease)
+			}
 		}
+	}
+
+	// Each tab owns a lease. Releasing one stale response must retain the PTY
+	// while another tab still has an outstanding response.
+	req := httptest.NewRequest(http.MethodDelete,
+		"/api/term/"+firstID+"?lease="+firstLease, nil)
+	rr := httptest.NewRecorder()
+	s.handleTerm(rr, req)
+	if rr.Code != http.StatusAccepted {
+		t.Fatalf("stale cleanup status = %d, want 202", rr.Code)
+	}
+	if _, ok := mgr.Get(firstID); !ok {
+		t.Fatal("stale cleanup deleted a reused terminal")
+	}
+
+	// A WebSocket claim permanently revokes every outstanding cleanup lease.
+	if _, ok := mgr.Claim(firstID); !ok {
+		t.Fatal("could not claim reused terminal")
+	}
+	req = httptest.NewRequest(http.MethodDelete,
+		"/api/term/"+firstID+"?lease="+secondLease, nil)
+	rr = httptest.NewRecorder()
+	s.handleTerm(rr, req)
+	if rr.Code != http.StatusConflict {
+		t.Fatalf("claimed cleanup status = %d, want 409", rr.Code)
+	}
+	if _, ok := mgr.Get(firstID); !ok {
+		t.Fatal("cleanup deleted a WebSocket-claimed terminal")
 	}
 }
 

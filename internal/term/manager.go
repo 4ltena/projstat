@@ -73,54 +73,65 @@ func NewManager(opts Options) *Manager {
 func (m *Manager) Supported() bool { return ptySupported }
 
 func (m *Manager) Open(spec Spec) (*Term, error) {
-	t, _, err := m.OpenOrGet(spec)
+	t, _, _, err := m.OpenOrGet(spec)
+	if err == nil {
+		t.markClaimed()
+	}
 	return t, err
 }
 
 // OpenOrGet atomically returns an existing live terminal for the same spec or
 // starts one. Serializing the short fork/register section prevents two browser
 // tabs from racing identical requests into duplicate agents. The bool reports
-// whether this call created the terminal.
-func (m *Manager) OpenOrGet(spec Spec) (*Term, bool, error) {
+// whether this call created the terminal. Every POST for an unclaimed terminal
+// gets its own cleanup lease. A stale caller releases only its lease; the PTY is
+// reclaimed after all callers are stale. Attachment revokes the whole set.
+func (m *Manager) OpenOrGet(spec Spec) (*Term, bool, string, error) {
 	if !ptySupported {
-		return nil, false, ErrUnsupported
+		return nil, false, "", ErrUnsupported
 	}
 	argv, err := BuildArgv(Shell(), spec.Engine, spec.SessionID)
 	if err != nil {
-		return nil, false, err
+		return nil, false, "", err
 	}
 
 	m.mu.Lock()
 	for _, existing := range m.terms {
-		if existing.spec == spec && existing.reusable() {
+		if existing.spec != spec {
+			continue
+		}
+		cleanupLease, reusable := existing.addCleanupLease()
+		if reusable {
 			m.mu.Unlock()
-			return existing, false, nil
+			return existing, false, cleanupLease, nil
 		}
 	}
 	if len(m.terms) >= m.opts.Max {
 		m.mu.Unlock()
 		// Reject rather than evict. Killing someone's running agent to make room
 		// for a click is not a trade the user agreed to.
-		return nil, false, ErrTooMany
+		return nil, false, "", ErrTooMany
 	}
 
 	f, cmd, err := startPTY(argv, spec.Dir, 120, 40)
 	if err != nil {
 		m.mu.Unlock()
-		return nil, false, err
+		return nil, false, "", err
 	}
 
+	cleanupLease := newID()
 	t := &Term{
-		id:        newID(),
-		spec:      spec,
-		pty:       f,
-		cmd:       cmd,
-		grace:     m.opts.Grace,
-		ring:      newRing(m.opts.Scrollback),
-		subs:      map[int]chan []byte{},
-		done:      make(chan struct{}),
-		startedAt: time.Now(),
-		lastOut:   time.Now(),
+		id:            newID(),
+		spec:          spec,
+		pty:           f,
+		cmd:           cmd,
+		grace:         m.opts.Grace,
+		ring:          newRing(m.opts.Scrollback),
+		subs:          map[int]chan []byte{},
+		done:          make(chan struct{}),
+		startedAt:     time.Now(),
+		lastOut:       time.Now(),
+		cleanupLeases: map[string]struct{}{cleanupLease: {}},
 	}
 
 	// Register before releasing the serialization lock and before the goroutines
@@ -130,7 +141,7 @@ func (m *Manager) OpenOrGet(spec Spec) (*Term, bool, error) {
 
 	go t.pump()
 	go t.wait(func() { m.drop(t.id) })
-	return t, true, nil
+	return t, true, cleanupLease, nil
 }
 
 func (m *Manager) Get(id string) (*Term, bool) {
@@ -138,6 +149,19 @@ func (m *Manager) Get(id string) (*Term, bool) {
 	defer m.mu.Unlock()
 	t, ok := m.terms[id]
 	return t, ok
+}
+
+// Claim returns a terminal for a WebSocket attachment and atomically revokes
+// its cleanup lease. If stale cleanup won the race first, Claim fails
+// instead of attaching to a terminal that is already shutting down.
+func (m *Manager) Claim(id string) (*Term, bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	t, ok := m.terms[id]
+	if !ok || !t.markClaimed() {
+		return nil, false
+	}
+	return t, true
 }
 
 func (m *Manager) List() []Info {
@@ -149,8 +173,7 @@ func (m *Manager) List() []Info {
 	m.mu.Unlock()
 
 	// info() can spend time copying term state, so keep it outside the manager's
-	// lock. OpenOrGet is the one short path that deliberately holds both locks,
-	// always in manager -> term order.
+	// lock. Lifecycle operations that need both locks always take manager -> term.
 	out := make([]Info, 0, len(ts))
 	for _, t := range ts {
 		out = append(out, t.info())
@@ -167,6 +190,36 @@ func (m *Manager) Close(id string) error {
 	}
 	t.close()
 	return nil
+}
+
+type CloseLeaseResult uint8
+
+const (
+	LeaseMismatch CloseLeaseResult = iota
+	LeaseReleased
+	LeaseClosed
+)
+
+// CloseIfLease releases one stale caller's lease. It closes the terminal only
+// after every outstanding caller is stale; attachment revokes all leases. The
+// map entry is removed before termination so a replacement does not hit Max.
+func (m *Manager) CloseIfLease(id, lease string) (CloseLeaseResult, error) {
+	m.mu.Lock()
+	t, ok := m.terms[id]
+	if !ok {
+		m.mu.Unlock()
+		return LeaseMismatch, os.ErrNotExist
+	}
+	pid, result := t.releaseCleanupLease(lease)
+	if result == LeaseClosed {
+		delete(m.terms, id)
+	}
+	m.mu.Unlock()
+	if result != LeaseClosed {
+		return result, nil
+	}
+	terminate(pid, t.grace, t.done)
+	return LeaseClosed, nil
 }
 
 // CloseAll terminates every terminal and waits for the children to die. The
@@ -240,6 +293,10 @@ type Term struct {
 
 	startedAt time.Time
 	done      chan struct{}
+
+	// A non-nil set means the terminal has never been attached. Each outstanding
+	// POST owns one lease. nil means a WebSocket claimed it permanently.
+	cleanupLeases map[string]struct{}
 }
 
 func (t *Term) ID() string            { return t.id }
@@ -253,10 +310,46 @@ func (t *Term) ExitCode() int {
 	return t.exitCode
 }
 
-func (t *Term) reusable() bool {
+func (t *Term) addCleanupLease() (string, bool) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	return !t.closed && !t.exited
+	if t.closed || t.exited {
+		return "", false
+	}
+	if t.cleanupLeases == nil {
+		return "", true
+	}
+	lease := newID()
+	t.cleanupLeases[lease] = struct{}{}
+	return lease, true
+}
+
+func (t *Term) markClaimed() bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.closed || t.exited {
+		return false
+	}
+	t.cleanupLeases = nil
+	return true
+}
+
+func (t *Term) releaseCleanupLease(lease string) (int, CloseLeaseResult) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if lease == "" || t.cleanupLeases == nil || t.closed || t.exited {
+		return -1, LeaseMismatch
+	}
+	if _, ok := t.cleanupLeases[lease]; !ok {
+		return -1, LeaseMismatch
+	}
+	delete(t.cleanupLeases, lease)
+	if len(t.cleanupLeases) > 0 {
+		return -1, LeaseReleased
+	}
+	t.cleanupLeases = nil
+	t.closed = true
+	return t.pid(), LeaseClosed
 }
 
 func (t *Term) Resize(cols, rows uint16) error { return resizePTY(t.pty, cols, rows) }
@@ -280,6 +373,7 @@ func (t *Term) Subscribe() ([]byte, <-chan []byte, func()) {
 	ch := make(chan []byte, 64)
 
 	t.mu.Lock()
+	t.cleanupLeases = nil
 	backlog := t.ring.bytes()
 	if t.exited {
 		// The child is gone and wait() has already closed every subscriber. Nobody
@@ -364,6 +458,7 @@ func (t *Term) close() {
 		return
 	}
 	t.closed = true
+	t.cleanupLeases = nil
 	pid := t.pid()
 	t.mu.Unlock()
 

@@ -357,16 +357,18 @@ function termFallback(engine, sessionId) {
   host.appendChild(wrap);
 }
 
-async function discardTerminal(id) {
+async function discardTerminal(id, cleanupLease) {
   try {
-    await fetch(`/api/term/${encodeURIComponent(id)}`, {
+    const response = await fetch(`/api/term/${encodeURIComponent(id)}?lease=${encodeURIComponent(cleanupLease)}`, {
       method: "DELETE",
       headers: { "Authorization": `Bearer ${TOKEN}` },
     });
+    if (response.status === 204 || response.status === 404) {
+      liveTermInfos = liveTermInfos.filter(term => term.id !== id);
+    }
   } catch (err) {
     console.debug("stale terminal cleanup failed", err);
   }
-  liveTermInfos = liveTermInfos.filter(term => term.id !== id);
 }
 
 async function openTerminal(engine, sessionId) {
@@ -416,7 +418,7 @@ async function openTerminal(engine, sessionId) {
       return;
     }
     if (stale()) {
-      if (opened.created) await discardTerminal(opened.id);
+      if (opened.cleanupLease) await discardTerminal(opened.id, opened.cleanupLease);
       return;
     }
     liveTermInfos = liveTermInfos.filter(term => term.id !== opened.id);

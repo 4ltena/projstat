@@ -37,6 +37,22 @@ func (s *Server) handleTerm(w http.ResponseWriter, r *http.Request) {
 	case strings.HasSuffix(rest, "/ws") && r.Method == http.MethodGet:
 		s.bridgeTerm(w, r, strings.TrimSuffix(rest, "/ws"))
 	case rest != "" && r.Method == http.MethodDelete:
+		if lease := r.URL.Query().Get("lease"); lease != "" {
+			result, err := s.terms.CloseIfLease(rest, lease)
+			if err != nil {
+				http.Error(w, "no such terminal", http.StatusNotFound)
+				return
+			}
+			switch result {
+			case term.LeaseClosed:
+				w.WriteHeader(http.StatusNoContent)
+			case term.LeaseReleased:
+				w.WriteHeader(http.StatusAccepted)
+			default:
+				http.Error(w, "terminal already claimed", http.StatusConflict)
+			}
+			return
+		}
 		if err := s.terms.Close(rest); err != nil {
 			http.Error(w, "no such terminal", http.StatusNotFound)
 			return
@@ -71,7 +87,7 @@ func (s *Server) openTerm(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	t, created, err := s.terms.OpenOrGet(term.Spec{
+	t, created, cleanupLease, err := s.terms.OpenOrGet(term.Spec{
 		Project:   req.Project,
 		Dir:       dir,
 		Engine:    term.Engine(req.Engine),
@@ -93,7 +109,9 @@ func (s *Server) openTerm(w http.ResponseWriter, r *http.Request) {
 	}
 
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
-	json.NewEncoder(w).Encode(map[string]any{"id": t.ID(), "created": created})
+	json.NewEncoder(w).Encode(map[string]any{
+		"id": t.ID(), "created": created, "cleanupLease": cleanupLease,
+	})
 }
 
 type inFrame struct {
@@ -109,7 +127,7 @@ type inFrame struct {
 // a single check for the one thing that turns a dashboard into a remote shell is
 // not a place to be clever.
 func (s *Server) bridgeTerm(w http.ResponseWriter, r *http.Request, id string) {
-	t, ok := s.terms.Get(id)
+	t, ok := s.terms.Claim(id)
 	if !ok {
 		http.Error(w, "no such terminal", http.StatusNotFound)
 		return

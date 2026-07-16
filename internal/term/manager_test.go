@@ -180,6 +180,99 @@ func TestOpenDoesNotReuseATerminalThatIsClosing(t *testing.T) {
 	}
 }
 
+func TestCleanupLeaseClosesOnlyAnUnclaimedTerminal(t *testing.T) {
+	m := newTestManager(t, 2)
+	tm, created, lease, err := m.OpenOrGet(Spec{
+		Project: "p", Dir: t.TempDir(), Engine: EngineShell,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !created || lease == "" {
+		t.Fatalf("created = %v, lease = %q", created, lease)
+	}
+	result, err := m.CloseIfLease(tm.ID(), lease)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result != LeaseClosed {
+		t.Fatalf("release result = %v, want LeaseClosed", result)
+	}
+	if _, ok := m.Get(tm.ID()); ok {
+		t.Fatal("conditionally closed terminal remains registered")
+	}
+}
+
+func TestCleanupLeaseAndClaimAreAtomic(t *testing.T) {
+	m := newTestManager(t, 2)
+	tm, _, lease, err := m.OpenOrGet(Spec{
+		Project: "p", Dir: t.TempDir(), Engine: EngineShell,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	start := make(chan struct{})
+	var claimed bool
+	var result CloseLeaseResult
+	var closeErr error
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		<-start
+		_, claimed = m.Claim(tm.ID())
+	}()
+	go func() {
+		defer wg.Done()
+		<-start
+		result, closeErr = m.CloseIfLease(tm.ID(), lease)
+	}()
+	close(start)
+	wg.Wait()
+
+	if closeErr != nil && closeErr != os.ErrNotExist {
+		t.Fatal(closeErr)
+	}
+	closed := result == LeaseClosed
+	if claimed == closed {
+		t.Fatalf("claimed = %v, result = %v; exactly one operation must win", claimed, result)
+	}
+}
+
+func TestCleanupLeaseWaitsForAllOutstandingRequests(t *testing.T) {
+	m := newTestManager(t, 2)
+	spec := Spec{Project: "p", Dir: t.TempDir(), Engine: EngineShell}
+	first, _, lease, err := m.OpenOrGet(spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, created, secondLease, err := m.OpenOrGet(spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if created || secondLease == "" || secondLease == lease || second.ID() != first.ID() {
+		t.Fatalf("reuse = (%q, %v, %q), first = %q", second.ID(), created, secondLease, first.ID())
+	}
+	result, err := m.CloseIfLease(first.ID(), secondLease)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result != LeaseReleased {
+		t.Fatalf("first stale release = %v, want LeaseReleased", result)
+	}
+	if _, ok := m.Get(first.ID()); !ok {
+		t.Fatal("one stale caller closed a terminal with another outstanding caller")
+	}
+	result, err = m.CloseIfLease(first.ID(), lease)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result != LeaseClosed {
+		t.Fatalf("final stale release = %v, want LeaseClosed", result)
+	}
+}
+
 // TestSubscribeAfterExitReturnsAClosedChannel: a subscriber that attaches after
 // the child is gone must still see the stream end, or the websocket bridge in
 // Task 8 waits on a channel nobody will ever close.
