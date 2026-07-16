@@ -2,7 +2,7 @@
 
 このプロジェクトの変更点を記録する。書式は [Keep a Changelog](https://keepachangelog.com/ja/1.1.0/) に従い、バージョン番号は [セマンティックバージョニング](https://semver.org/lang/ja/) を採用する。
 
-## [Unreleased]
+## [0.2.0] — 2026-07-16
 
 Claude Code のフックから現在のセッション状態を盤へ映し、過去の Claude/Codex セッションを
 プロジェクトへ対応づけ、カードから安全に再開できる埋め込みコンソールを追加した。あわせて、
@@ -94,5 +94,6 @@ Claude Code のフックから現在のセッション状態を盤へ映し、�
 - 任意の LLM 要約コマンドと抜粋ハッシュによるキャッシュ。
 - macOS arm64、Windows と Linux の amd64/arm64 向けリリースバイナリ。
 
+[0.2.0]: https://github.com/4ltena/projstat/compare/v0.1.1...v0.2.0
 [0.1.1]: https://github.com/4ltena/projstat/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/4ltena/projstat/releases/tag/v0.1.0
