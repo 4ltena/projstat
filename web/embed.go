@@ -6,7 +6,7 @@ import (
 	"io/fs"
 )
 
-//go:embed index.html style.css app.js
+//go:embed index.html style.css app.js vendor
 var files embed.FS
 
 // Static is the filesystem served by the HTTP server.
