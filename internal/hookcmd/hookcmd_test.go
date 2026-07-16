@@ -12,7 +12,7 @@ func TestParseAcceptsRealStopPayload(t *testing.T) {
 	  "session_id":"abc123",
 	  "prompt_id":"550e8400-e29b-41d4-a716-446655440000",
 	  "transcript_path":"/home/u/.claude/projects/x/t.jsonl",
-	  "cwd":"/Users/kn/File/projects/Webs/foo",
+	  "cwd":"/workspace/projects/Webs/foo",
 	  "permission_mode":"default",
 	  "hook_event_name":"Stop",
 	  "last_assistant_message":"変更をまとめました。"
@@ -21,7 +21,7 @@ func TestParseAcceptsRealStopPayload(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Parse: %v", err)
 	}
-	if p.SessionID != "abc123" || p.CWD != "/Users/kn/File/projects/Webs/foo" {
+	if p.SessionID != "abc123" || p.CWD != "/workspace/projects/Webs/foo" {
 		t.Fatalf("bad payload: %+v", p)
 	}
 	if p.LastAssistantMessage != "変更をまとめました。" {

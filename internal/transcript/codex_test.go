@@ -5,7 +5,7 @@ import (
 	"testing"
 )
 
-const codexUserRollout = `{"timestamp":"2026-07-14T04:14:33.000Z","type":"session_meta","payload":{"session_id":"019f5ed5-700c-7fa0-b814-99939f5574d1","id":"019f5ed5-700c-7fa0-b814-99939f5574d1","cwd":"/Users/kn/File/projects","originator":"codex-tui","thread_source":"user"}}
+const codexUserRollout = `{"timestamp":"2026-07-14T04:14:33.000Z","type":"session_meta","payload":{"session_id":"019f5ed5-700c-7fa0-b814-99939f5574d1","id":"019f5ed5-700c-7fa0-b814-99939f5574d1","cwd":"/workspace/projects","originator":"codex-tui","thread_source":"user"}}
 {"timestamp":"2026-07-14T04:14:33.100Z","type":"event_msg","payload":{"type":"task_started","turn_id":"t1"}}
 {"timestamp":"2026-07-14T04:14:33.200Z","type":"response_item","payload":{"type":"message","role":"developer","content":[{"type":"input_text","text":"You are Codex"}]}}
 {"timestamp":"2026-07-14T04:14:33.300Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"# AGENTS.md の注入。これはユーザー発話ではない"}]}}
@@ -61,7 +61,7 @@ func TestParseCodexUserThread(t *testing.T) {
 	if s.ID != "019f5ed5-700c-7fa0-b814-99939f5574d1" {
 		t.Errorf("ID = %q, want payload.id", s.ID)
 	}
-	if s.Cwd != "/Users/kn/File/projects" {
+	if s.Cwd != "/workspace/projects" {
 		t.Errorf("Cwd = %q", s.Cwd)
 	}
 	if s.Title != "Cactus Needle を活用できるものはないか" {
@@ -73,7 +73,7 @@ func TestParseCodexUserThread(t *testing.T) {
 func TestParseCodexSubagentIsDropped(t *testing.T) {
 	dir := t.TempDir()
 	p := filepath.Join(dir, "rollout-sub.jsonl")
-	writeFile(t, p, `{"type":"session_meta","payload":{"id":"019f5edc-486e","session_id":"019f5e58-7591","cwd":"/Users/kn/File/projects","thread_source":"subagent"}}
+	writeFile(t, p, `{"type":"session_meta","payload":{"id":"019f5edc-486e","session_id":"019f5e58-7591","cwd":"/workspace/projects","thread_source":"subagent"}}
 `)
 	if _, ok := parseCodex(p); ok {
 		t.Error("a subagent thread must be dropped: the board shows threads a human started")

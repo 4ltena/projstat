@@ -73,9 +73,9 @@ func TestParseClaude(t *testing.T) {
 	p := filepath.Join(dir, "projects", "-Users-kn-File-projects", "2003e3ad-95fe-41cf-9eca-e16ca572bc8b.jsonl")
 	writeFile(t, p, `{"type":"last-prompt","leafUuid":"x","sessionId":"2003e3ad-95fe-41cf-9eca-e16ca572bc8b"}
 {"type":"mode","mode":"normal"}
-{"parentUuid":null,"type":"attachment","cwd":"/Users/kn/File/projects","attachment":{"type":"hook_success"}}
-{"type":"user","cwd":"/Users/kn/File/projects","timestamp":"2026-07-14T04:24:58.538Z","message":{"role":"user","content":"projstat の完成度を上げたい"}}
-{"type":"assistant","cwd":"/Users/kn/File/projects","message":{"role":"assistant","content":"はい"}}
+{"parentUuid":null,"type":"attachment","cwd":"/workspace/projects","attachment":{"type":"hook_success"}}
+{"type":"user","cwd":"/workspace/projects","timestamp":"2026-07-14T04:24:58.538Z","message":{"role":"user","content":"projstat の完成度を上げたい"}}
+{"type":"assistant","cwd":"/workspace/projects","message":{"role":"assistant","content":"はい"}}
 `)
 
 	s, ok := parseClaude(p)
@@ -88,7 +88,7 @@ func TestParseClaude(t *testing.T) {
 	if s.ID != "2003e3ad-95fe-41cf-9eca-e16ca572bc8b" {
 		t.Errorf("ID = %q, want the file's basename", s.ID)
 	}
-	if s.Cwd != "/Users/kn/File/projects" {
+	if s.Cwd != "/workspace/projects" {
 		t.Errorf("Cwd = %q", s.Cwd)
 	}
 	if s.Title != "projstat の完成度を上げたい" {
