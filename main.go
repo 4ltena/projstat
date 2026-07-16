@@ -117,10 +117,16 @@ func main() {
 	})
 
 	url := "http://" + addr
+
+	// The token authenticates the terminal API, which spawns shells. It rides in
+	// the URL exactly once, on the tab projstat opens itself — app.js moves it to
+	// sessionStorage and scrubs the address bar. It must NOT reach the printed
+	// status line: stdout lands in terminal scrollback and, under a process
+	// manager, in a log file, and anyone who reads it could drive the shell. So
+	// the token goes only to openBrowser (a program), never to the human line.
+	openURL := url
 	if token != "" {
-		// The token rides in the URL exactly once, on the tab projstat opens
-		// itself. app.js moves it into sessionStorage and scrubs the address bar.
-		url += "/?t=" + token
+		openURL += "/?t=" + token
 	}
 
 	// SIGINT/SIGTERM must reach the terminal layer. A projstat that exits while
@@ -134,7 +140,7 @@ func main() {
 	if shouldOpenBrowser(noBrowser, os.Getenv("CI"), stdoutIsTTY()) {
 		go func() {
 			time.Sleep(300 * time.Millisecond)
-			openBrowser(url)
+			openBrowser(openURL)
 		}()
 	}
 	fmt.Printf("projstat: %d projects configured. serving %s\n", len(cfg.Projects), url)

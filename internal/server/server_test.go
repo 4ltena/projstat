@@ -208,6 +208,26 @@ func TestSessionsEndpointIsAnArrayWhenTheLogIsEmpty(t *testing.T) {
 
 // The whole point of the task: events on disk become sessions on the board,
 // mapped onto a configured project, and an unchanged log does not push a frame.
+func TestHandoffAndTranscriptsRejectUnknownProjects(t *testing.T) {
+	root := t.TempDir()
+	cfg := config.Config{
+		Settings: config.Settings{Port: 7777},
+		Projects: []config.Project{{Path: "p", Name: "p"}},
+	}
+	s := New(root, nil, cfg, Meta{}, Options{})
+	h := s.Handler()
+
+	for _, path := range []string{"/api/handoff?project=../etc", "/api/transcripts?project=nope"} {
+		r := httptest.NewRequest("GET", path, nil)
+		r.Host = "127.0.0.1:7777"
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		if w.Code != http.StatusNotFound {
+			t.Errorf("%s: code = %d, want 404", path, w.Code)
+		}
+	}
+}
+
 func TestReloadSessionsMapsEventsOntoProjects(t *testing.T) {
 	srv := newTestServer(t)
 	now := time.Now().Unix()

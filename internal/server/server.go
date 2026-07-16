@@ -14,10 +14,12 @@ import (
 	"github.com/4ltena/projstat/internal/broadcast"
 	"github.com/4ltena/projstat/internal/config"
 	"github.com/4ltena/projstat/internal/eventstore"
+	"github.com/4ltena/projstat/internal/handoff"
 	"github.com/4ltena/projstat/internal/hooksetup"
 	"github.com/4ltena/projstat/internal/model"
 	"github.com/4ltena/projstat/internal/session"
 	"github.com/4ltena/projstat/internal/term"
+	"github.com/4ltena/projstat/internal/transcript"
 )
 
 // Meta is the build/version info served at /api/meta.
@@ -52,6 +54,10 @@ type Options struct {
 	Terms *term.Manager
 	Token string // required by the /api/term routes; empty disables them
 	Port  int    // the configured port, used for the Origin check
+
+	// Index is the in-memory transcript index. Nil disables /api/transcripts
+	// (it still 200s with an empty array) and the 5s index refresh.
+	Index *transcript.Index
 }
 
 type Server struct {
@@ -67,6 +73,7 @@ type Server struct {
 	terms     *term.Manager
 	token     string
 	port      int
+	index     *transcript.Index
 
 	mu sync.RWMutex
 	// sessions is what the board shows. unmappedDirs holds the cwds that landed
@@ -112,6 +119,7 @@ func New(root string, staticFS fs.FS, cfg config.Config, meta Meta, opts Options
 		terms:     opts.Terms,
 		token:     opts.Token,
 		port:      opts.Port,
+		index:     opts.Index,
 		sessions:  []sessionView{},
 	}
 }
@@ -122,6 +130,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/sessions", s.handleSessions)
 	mux.HandleFunc("/api/stream", s.handleStream)
 	mux.HandleFunc("/api/meta", s.handleMeta)
+	mux.HandleFunc("/api/transcripts", s.handleTranscripts)
+	mux.HandleFunc("/api/handoff", s.handleHandoff)
 	if s.termsEnabled() {
 		term := http.HandlerFunc(s.handleTerm)
 		mux.Handle("/api/term", guardTerm(s.token, s.port, term))
@@ -167,6 +177,56 @@ func (s *Server) handleProjects(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleSessions(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	json.NewEncoder(w).Encode(s.sessionsSnapshot())
+}
+
+// projectDir resolves a project key from projects.toml to its absolute path.
+// The key is the only thing the browser may name.
+func (s *Server) projectDir(key string) (string, bool) {
+	for _, p := range s.cfg.Projects {
+		if p.Path == key {
+			return filepath.Join(s.root, filepath.FromSlash(p.Path)), true
+		}
+	}
+	return "", false
+}
+
+func (s *Server) handleTranscripts(w http.ResponseWriter, r *http.Request) {
+	key := r.URL.Query().Get("project")
+	if _, ok := s.projectDir(key); !ok {
+		http.Error(w, "no such project", http.StatusNotFound)
+		return
+	}
+	out := []transcript.Session{}
+	if s.index != nil {
+		byProject := s.index.ByProject(s.root, s.cfg.Projects)
+		out = byProject[key]
+		if out == nil {
+			out = []transcript.Session{}
+		}
+		if !s.cfg.Settings.Transcripts.Titles {
+			// The title is conversation content. When the user turns it off, the
+			// board still lists the sessions — it just stops quoting them.
+			redacted := make([]transcript.Session, len(out))
+			copy(redacted, out)
+			for i := range redacted {
+				redacted[i].Title = ""
+			}
+			out = redacted
+		}
+	}
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	json.NewEncoder(w).Encode(out)
+}
+
+func (s *Server) handleHandoff(w http.ResponseWriter, r *http.Request) {
+	dir, ok := s.projectDir(r.URL.Query().Get("project"))
+	if !ok {
+		http.Error(w, "no such project", http.StatusNotFound)
+		return
+	}
+	text, path, found := handoff.Read(dir)
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	json.NewEncoder(w).Encode(map[string]any{"found": found, "path": path, "text": text})
 }
 
 func (s *Server) handleMeta(w http.ResponseWriter, r *http.Request) {

@@ -201,6 +201,9 @@ func (s *Server) Start(ctx context.Context) {
 				_, _ = eventstore.Prune(s.eventsDir, time.Now(), s.retention)
 			}
 		case now := <-reap.C:
+			if s.index != nil {
+				s.index.Refresh(s.root, s.cfg.Projects)
+			}
 			if s.terms != nil {
 				s.terms.Reap(now)
 			}
