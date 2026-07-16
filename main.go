@@ -21,6 +21,7 @@ import (
 	"github.com/4ltena/projstat/internal/paths"
 	"github.com/4ltena/projstat/internal/server"
 	"github.com/4ltena/projstat/internal/term"
+	"github.com/4ltena/projstat/internal/transcript"
 	"github.com/4ltena/projstat/web"
 )
 
@@ -107,6 +108,11 @@ func main() {
 	}
 
 	meta := server.Meta{Version: version, Commit: commit, Date: date}
+	claudeHome, codexHome := transcript.DefaultHomes()
+	index := transcript.New(claudeHome, codexHome)
+	// Prime before serving so the first card click can list sessions. Start
+	// keeps the index fresh on its independent five-second ticker.
+	index.Refresh(root, cfg.Projects)
 	srv := server.New(root, web.Static, cfg, meta, server.Options{
 		EventsDir:    eventsDir,
 		Retention:    retention,
@@ -114,6 +120,7 @@ func main() {
 		Terms:        terms,
 		Token:        token,
 		Port:         cfg.Settings.Port,
+		Index:        index,
 	})
 
 	url := "http://" + addr
