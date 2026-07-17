@@ -176,6 +176,14 @@ func (m *Manager) List() []Info {
 	return out
 }
 
+// Capacity returns the current number of registered terminals and the hard
+// limit shared by individual and batch terminals.
+func (m *Manager) Capacity() (used, limit int) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return len(m.terms), m.opts.Max
+}
+
 func (m *Manager) Close(id string) error {
 	m.mu.Lock()
 	t, ok := m.terms[id]

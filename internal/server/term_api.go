@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -27,6 +26,10 @@ type openReq struct {
 func (s *Server) handleTerm(w http.ResponseWriter, r *http.Request) {
 	rest := strings.TrimPrefix(r.URL.Path, "/api/term")
 	rest = strings.Trim(rest, "/")
+	if rest == "batches" || strings.HasPrefix(rest, "batches/") {
+		s.handleTermBatch(w, r, strings.TrimPrefix(rest, "batches"))
+		return
+	}
 
 	switch {
 	case rest == "" && r.Method == http.MethodPost:
@@ -75,14 +78,8 @@ func (s *Server) openTerm(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	dir := ""
-	for _, p := range s.cfg.Projects {
-		if p.Path == req.Project {
-			dir = filepath.Join(s.root, filepath.FromSlash(p.Path))
-			break
-		}
-	}
-	if dir == "" {
+	dir, ok := s.projectDir(req.Project)
+	if !ok {
 		http.Error(w, "no such project", http.StatusNotFound)
 		return
 	}
