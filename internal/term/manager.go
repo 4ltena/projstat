@@ -46,6 +46,7 @@ type Spec struct {
 	Dir       string
 	Engine    Engine
 	SessionID string
+	BatchID   string
 }
 
 // Info is the public view of a live terminal.
@@ -54,6 +55,7 @@ type Info struct {
 	Project   string    `json:"project"`
 	Engine    Engine    `json:"engine"`
 	SessionID string    `json:"sessionId"`
+	BatchID   string    `json:"batchId,omitempty"`
 	StartedAt time.Time `json:"startedAt"`
 	Attached  int       `json:"attached"`
 }
@@ -61,12 +63,17 @@ type Info struct {
 type Manager struct {
 	opts Options
 
-	mu    sync.Mutex
-	terms map[string]*Term
+	mu      sync.Mutex
+	terms   map[string]*Term
+	batches map[string]*batch
 }
 
 func NewManager(opts Options) *Manager {
-	return &Manager{opts: opts.withDefaults(), terms: map[string]*Term{}}
+	return &Manager{
+		opts:    opts.withDefaults(),
+		terms:   map[string]*Term{},
+		batches: map[string]*batch{},
+	}
 }
 
 // Supported reports whether this platform can open a PTY at all.
@@ -120,19 +127,7 @@ func (m *Manager) OpenOrGet(spec Spec) (*Term, bool, string, error) {
 	}
 
 	cleanupLease := newID()
-	t := &Term{
-		id:            newID(),
-		spec:          spec,
-		pty:           f,
-		cmd:           cmd,
-		grace:         m.opts.Grace,
-		ring:          newRing(m.opts.Scrollback),
-		subs:          map[int]chan []byte{},
-		done:          make(chan struct{}),
-		startedAt:     time.Now(),
-		lastOut:       time.Now(),
-		cleanupLeases: map[string]struct{}{cleanupLease: {}},
-	}
+	t := m.newTerm(spec, f, cmd, map[string]struct{}{cleanupLease: {}})
 
 	// Register before releasing the serialization lock and before the goroutines
 	// start. A concurrent identical Open now finds this exact terminal.
@@ -264,8 +259,34 @@ func (m *Manager) Reap(now time.Time) {
 
 func (m *Manager) drop(id string) {
 	m.mu.Lock()
+	t := m.terms[id]
 	delete(m.terms, id)
+	if t != nil && t.spec.BatchID != "" {
+		if b := m.batches[t.spec.BatchID]; b != nil {
+			b.markExited(id)
+			if b.allExited() {
+				delete(m.batches, b.id)
+			}
+		}
+	}
 	m.mu.Unlock()
+}
+
+func (m *Manager) newTerm(spec Spec, f *os.File, cmd *exec.Cmd, leases map[string]struct{}) *Term {
+	now := time.Now()
+	return &Term{
+		id:            newID(),
+		spec:          spec,
+		pty:           f,
+		cmd:           cmd,
+		grace:         m.opts.Grace,
+		ring:          newRing(m.opts.Scrollback),
+		subs:          map[int]chan []byte{},
+		done:          make(chan struct{}),
+		startedAt:     now,
+		lastOut:       now,
+		cleanupLeases: leases,
+	}
 }
 
 func newID() string {
@@ -281,6 +302,7 @@ type Term struct {
 	pty   *os.File
 	cmd   *exec.Cmd
 	grace time.Duration
+	write sync.Mutex
 
 	mu       sync.Mutex
 	ring     *ring
@@ -302,7 +324,18 @@ type Term struct {
 func (t *Term) ID() string            { return t.id }
 func (t *Term) Done() <-chan struct{} { return t.done }
 
-func (t *Term) Write(p []byte) (int, error) { return t.pty.Write(p) }
+func (t *Term) Write(p []byte) (int, error) {
+	t.write.Lock()
+	defer t.write.Unlock()
+
+	t.mu.Lock()
+	closed := t.closed || t.exited
+	t.mu.Unlock()
+	if closed {
+		return 0, os.ErrClosed
+	}
+	return t.pty.Write(p)
+}
 
 func (t *Term) ExitCode() int {
 	t.mu.Lock()
@@ -480,7 +513,8 @@ func (t *Term) info() Info {
 	defer t.mu.Unlock()
 	return Info{
 		ID: t.id, Project: t.spec.Project, Engine: t.spec.Engine,
-		SessionID: t.spec.SessionID, StartedAt: t.startedAt, Attached: len(t.subs),
+		SessionID: t.spec.SessionID, BatchID: t.spec.BatchID,
+		StartedAt: t.startedAt, Attached: len(t.subs),
 	}
 }
 
