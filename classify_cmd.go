@@ -43,7 +43,7 @@ func runClassify(args []string, stdout, stderr io.Writer) int {
 
 	for _, p := range projects {
 		s := p.Signals
-		fmt.Fprintf(stdout, "%-32s %-9s %-6s  %s\n", p.Path, p.Stage, p.Confidence, p.SubStage)
+		fmt.Fprintf(stdout, "%-32s %-9s  %s\n", p.Path, p.Stage, p.SubStage)
 		fmt.Fprintf(stdout, "   spec=%d plan=%d progress=%t %d/%d code=%t lang=%s branch=%s dirty=%t commits=%d lastCommit=%d\n",
 			s.SpecCount, s.PlanCount, s.HasProgress, s.TasksComplete, s.TasksTotal,
 			s.HasCode, s.Lang, s.Branch, s.Dirty, s.CommitCount, s.LastCommitUnix)

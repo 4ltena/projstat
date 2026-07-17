@@ -1,11 +1,32 @@
 package web
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"fmt"
 	"io/fs"
 	"testing"
 )
+
+func TestStaticDoesNotExposeConfidenceControls(t *testing.T) {
+	t.Parallel()
+
+	for _, name := range []string{"index.html", "app.js", "style.css"} {
+		name := name
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			contents, err := fs.ReadFile(Static, name)
+			if err != nil {
+				t.Fatalf("read embedded asset: %v", err)
+			}
+			for _, legacy := range [][]byte{[]byte("confidence"), []byte("lowconf"), []byte("確信度")} {
+				if bytes.Contains(contents, legacy) {
+					t.Errorf("%s still contains %q", name, legacy)
+				}
+			}
+		})
+	}
+}
 
 func TestStaticIncludesPinnedTerminalAssets(t *testing.T) {
 	t.Parallel()

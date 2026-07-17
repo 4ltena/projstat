@@ -51,7 +51,7 @@ func TestBuild_StageOverride(t *testing.T) {
 		{Path: "A", Name: "A", StageOverride: "done"},
 	}}
 	got := Build(cfg, root, 1_750_000_000)
-	if got[0].Stage != "done" || got[0].SubStage != "⑥ 完成" || got[0].Confidence != "high" {
-		t.Fatalf("override should yield consistent done/⑥/high: %+v", got[0])
+	if got[0].Stage != "done" || got[0].SubStage != "⑥ 完成" {
+		t.Fatalf("override should yield consistent done/⑥: %+v", got[0])
 	}
 }

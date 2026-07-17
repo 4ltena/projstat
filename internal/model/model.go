@@ -9,14 +9,6 @@ const (
 	StageDone     Stage = "done"
 )
 
-type Confidence string
-
-const (
-	ConfHigh   Confidence = "high"
-	ConfMedium Confidence = "medium"
-	ConfLow    Confidence = "low"
-)
-
 // Signals is the raw evidence collected for one project.
 type Signals struct {
 	SpecCount        int    `json:"specCount"`
@@ -38,31 +30,28 @@ type Signals struct {
 	HasCode          bool   `json:"hasCode"`
 	Lang             string `json:"lang"`
 	HasReadme        bool   `json:"hasReadme"`
-	HasClaudeMd      bool   `json:"hasClaudeMd"`
 	DoneKeyword      bool   `json:"doneKeyword"`
 	LastActivityUnix int64  `json:"lastActivityUnix"`
 }
 
 // Result is the classifier output for one project.
 type Result struct {
-	Stage      Stage      `json:"stage"`
-	SubStage   string     `json:"subStage"`
-	Confidence Confidence `json:"confidence"`
+	Stage    Stage  `json:"stage"`
+	SubStage string `json:"subStage"`
 }
 
 // Project is the full record served to the UI.
 type Project struct {
-	Path       string     `json:"path"`
-	Name       string     `json:"name"`
-	Category   string     `json:"category"`
-	Stage      Stage      `json:"stage"`
-	SubStage   string     `json:"subStage"`
-	Confidence Confidence `json:"confidence"`
-	Summary    string     `json:"summary"`
-	Signals    Signals    `json:"signals"`
+	Path     string  `json:"path"`
+	Name     string  `json:"name"`
+	Category string  `json:"category"`
+	Stage    Stage   `json:"stage"`
+	SubStage string  `json:"subStage"`
+	Summary  string  `json:"summary"`
+	Signals  Signals `json:"signals"`
 
 	// Live reports that a Claude Code session is currently open in this project.
-	// It is a decoration only: the event layer must never move Stage, SubStage
-	// or Confidence, which the scan layer alone owns.
+	// It is a decoration only: the event layer must never move Stage or SubStage,
+	// which the scan layer alone owns.
 	Live bool `json:"live"`
 }

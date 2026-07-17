@@ -11,7 +11,7 @@
 
 A single-binary, local web dashboard that automatically sorts your local projects into three
 lanes — **Planning / Coding / Done** — using superpowers specs/plans, SDD progress, git history,
-and the presence of source code. It estimates a detailed stage (①–⑦) and a confidence level.
+and the presence of source code. It estimates a detailed stage (①–⑦).
 
 Install the Claude Code hooks and your live sessions show up on the same board. projstat raises a
 desktop notification the moment a session needs you — a permission prompt, or a turn that finished.
@@ -37,9 +37,11 @@ flowchart LR
 
 ## Features
 
-- **Zero-config startup** — On first run, projstat scans the parent directory and auto-generates `projects.toml`.
+- **Instruction-file discovery** — At startup, projstat finds every folder containing `CLAUDE.md`
+  or `AGENTS.md`, regardless of depth.
 - **Multi-signal stage detection** — Combines superpowers specs/plans, `.superpowers/sdd/progress.md` task progress, git branch/commit freshness, and the presence of source code to estimate stages ①–⑦.
-- **Confidence levels** — Each card carries a confidence rating (High / Medium / Low). By default, Low-confidence entries are hidden; a header toggle reveals them.
+- **Explicit configuration remains available** — Projects from `projects.toml` are merged with
+  discovered projects while keeping the configured name, category, and stage override.
 - **Manifest-free code detection** — Even without `go.mod` or similar manifests, projstat detects raw `.js`/`.html` files, browser extension `manifest.json`, and sources under `src/` to flag a project as code-bearing.
 - **Claude Code session view** — Hook events are folded into a live status per session — blocked on you, your turn, or running — and sorted by urgency. Updates stream over SSE.
 - **Embedded console** — Open a project card to see its HANDOFF and past conversations, then run the latest Claude session, another Claude/Codex session, or a shell in the browser.
@@ -119,8 +121,9 @@ go build -o projstat .
 ./projstat -root ~/projects
 ```
 
-On startup, projstat creates `projects.toml` in the root (or reuses an existing one) and opens the
-dashboard (default <http://127.0.0.1:7777>) in your browser.
+On startup, projstat builds the project list from instruction files and an optional `projects.toml`,
+then opens the dashboard (default <http://127.0.0.1:7777>) in your browser. It starts without a
+`projects.toml` and never creates one automatically.
 
 ### Flags
 
@@ -141,12 +144,13 @@ dashboard (default <http://127.0.0.1:7777>) in your browser.
 | `projstat purge --yes` | Delete the entire event log |
 | `projstat sessions [-json]` | Inspect the Claude/Codex transcript index |
 | `projstat classify [-json]` | Inspect each classification and its raw signals |
+| `projstat audit [-json]` | Inspect configuration and instruction-file differences without modifying them |
 
 ## Configuration (`projects.toml`)
 
-`projects.toml` in the scan root controls the project list and runtime behaviour. It is
-auto-generated on first run; you can freely edit it afterwards (projstat never overwrites an
-existing file). See [`projects.example.toml`](projects.example.toml) for a full template.
+`projects.toml` in the scan root optionally defines runtime behaviour and explicit projects.
+projstat neither creates nor updates this file at startup. See
+[`projects.example.toml`](projects.example.toml) for a full template.
 
 ```toml
 [settings]
@@ -167,13 +171,27 @@ category = ""          # optional grouping heading
 stage_override = ""    # override auto-detection: "planning" / "coding" / "done"
 ```
 
-### Auto-generation logic
+### Project discovery
 
-`Generate` scans one or two levels below the root. A top-level directory is registered as a
-**project** when it contains a **project marker** (`.git`, `go.mod`, `package.json`, `Cargo.toml`,
-`pyproject.toml`, `requirements.txt`, `README.md`, `docs/superpowers`, `.superpowers`,
-`CLAUDE.md`, etc.). Without a marker it is treated as a **category**, and its immediate children
-are scanned instead. Hidden directories (`.git`, etc.) and `node_modules` are skipped.
+The effective project list is the union of `[[project]]` entries in `projects.toml` and folders
+under the scan root that directly contain `CLAUDE.md` or `AGENTS.md`. Marker names are matched
+case-insensitively, and traversal continues to any depth. When both a parent and its child contain
+an instruction file, both are independent projects.
+
+If configuration and discovery produce the same path, projstat keeps a single project and uses the
+configured `name`, `category`, and `stage_override`. A discovered-only project uses its folder name
+as `name` and the first segment of its relative path as `category`; a direct child of the scan root
+has an empty category. The scan root itself, dependency/build directories, and descendants reached
+through directory symlinks are excluded.
+
+Discovery runs once at startup. Restart projstat after adding or removing an instruction file.
+
+### Auditing instruction-file placement
+
+`projstat audit -root <path>` reports configuration and discovery entries as `both`,
+`discovered_only`, or `configured_only`. Nested projects and duplicate marker names are reported
+independently. Add `-json` for machine-readable output. The audit never creates, updates, or deletes
+instruction files or `projects.toml`.
 
 ## Embedded console
 
@@ -184,9 +202,9 @@ or open a login shell. Closing the pane leaves the PTY alive on the server so th
 to the same terminal again.
 
 The session list is built by reading `~/.claude/projects` and `~/.codex/sessions`, then mapping the cwd
-stored inside each transcript to a project from `projects.toml`. The index and conversation titles
-exist in memory only; projstat neither saves nor modifies transcripts. Disable titles on the board
-when their contents should remain out of the UI:
+stored inside each transcript to the effective project list fixed at startup. The index and
+conversation titles exist in memory only; projstat neither saves nor modifies transcripts. Disable
+titles on the board when their contents should remain out of the UI:
 
 ```toml
 [settings.transcripts]
@@ -323,20 +341,6 @@ Segments past the retention window are dropped at startup, and hourly while proj
 
 For the full detection rules, see [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) (Japanese; English translation planned).
 
-## Confidence
-
-Each card displays a confidence level that reflects how certain the stage estimate is
-(High / Medium / Low). The dashboard hides Low-confidence cards by default; use the
-"Show low-confidence" toggle in the header to reveal them.
-
-- **High** — superpowers artefacts (specs/plans/`progress.md`) clearly support the stage.
-- **Medium** — The project has real source code or a dedicated `CLAUDE.md`, making it a genuine
-  project even if the exact stage is inferred.
-- **Low** — No code and no `CLAUDE.md`; signals are sparse (idea stage), or the configured path
-  does not exist ("unknown — please check").
-
-> **Note**: A directory that contains only a `CLAUDE.md` is automatically detected as a project, and its confidence is floored at Medium.
-
 ## Security and privacy
 
 - **Local only**: listens on `127.0.0.1` exclusively; no outbound requests, no telemetry. The Host
@@ -362,7 +366,7 @@ Each card displays a confidence level that reflects how certain the stage estima
 - **Unexpected directory scanned / `$HOME` scan refused**: specify the root via `-root` or `PROJSTAT_ROOT`.
 - **Hooks installed but no sessions appear**: restart Claude Code. Check the entry count with
   `projstat hooks status`, and make sure `projstat` is on your `PATH`. A session whose working
-  directory maps to no project in `projects.toml` never reaches the board.
+  directory maps to no project in the startup project list never reaches the board.
 - **Check the version**: `projstat -version`.
 
 ## Architecture
@@ -386,9 +390,9 @@ Key packages:
 
 | Package | Role |
 |---|---|
-| `internal/config` | Load `projects.toml` and the notify settings; map a cwd to a project |
+| `internal/config` | Load `projects.toml`; discover and audit instruction files; map a cwd to a project |
 | `internal/scan` | Collect signals: git, progress.md, source code, etc. |
-| `internal/classify` | Signals → stage, sub-stage, confidence (pure functions) |
+| `internal/classify` | Signals → stage and sub-stage (pure functions) |
 | `internal/paths` | Resolve the state home (`PROJSTAT_HOME` / `os.UserConfigDir()`) |
 | `internal/event` | The on-disk event type and its serialization (leaf package, no I/O) |
 | `internal/eventstore` | Append-only, time-segmented JSONL: write, read, retention |

@@ -1,11 +1,9 @@
-// Package config loads projects.toml, generating it from a directory scan
-// when absent.
+// Package config loads projects.toml and combines its explicit projects with
+// projects discovered from agent instruction files.
 package config
 
 import (
 	"os"
-	"path/filepath"
-	"sort"
 
 	"github.com/BurntSushi/toml"
 )
@@ -52,97 +50,50 @@ type Config struct {
 
 const defaultPort = 7777
 
-// projectMarkers indicate a directory is itself a project.
-var projectMarkers = []string{
-	".git", "go.mod", "package.json", "Cargo.toml", "pyproject.toml",
-	"requirements.txt", "README.md", "README.markdown",
-	"docs/superpowers", ".superpowers",
-	"CLAUDE.md", "claude.md", "Claude.md",
-}
-
-func hasMarker(dir string) bool {
-	for _, m := range projectMarkers {
-		if _, err := os.Stat(filepath.Join(dir, m)); err == nil {
-			return true
-		}
-	}
-	return false
-}
-
-// Load reads tomlPath; if it does not exist, it generates from root, writes
-// the file, and returns the generated config.
+// Load reads explicit settings and projects, discovers instruction-defined
+// projects, and returns their effective union. It is deliberately read-only:
+// a missing projects.toml is not created.
 func Load(tomlPath, root string) (Config, error) {
-	if _, err := os.Stat(tomlPath); os.IsNotExist(err) {
-		cfg := Generate(root)
-		if err := Save(cfg, tomlPath); err != nil {
-			return cfg, err
-		}
-		return cfg, nil
-	}
+	cfg, _, err := Inspect(tomlPath, root)
+	return cfg, err
+}
+
+// LoadFile reads projects.toml without scanning or writing anything. A missing
+// file is a valid zero-configuration setup and returns defaults.
+func LoadFile(tomlPath string) (Config, error) {
 	cfg := Config{Settings: defaults()}
+	if _, err := os.Stat(tomlPath); err != nil {
+		if os.IsNotExist(err) {
+			return cfg, nil
+		}
+		return cfg, err
+	}
 	if _, err := toml.DecodeFile(tomlPath, &cfg); err != nil {
 		return cfg, err
 	}
-	if cfg.Settings.Port == 0 {
-		cfg.Settings.Port = defaultPort
-	}
-	if cfg.Settings.Terminal.IdleMinutes <= 0 {
-		cfg.Settings.Terminal.IdleMinutes = 60
-	}
-	if cfg.Settings.Terminal.Max <= 0 {
-		cfg.Settings.Terminal.Max = 8
-	}
+	applyDefaults(&cfg.Settings)
 	return cfg, nil
 }
 
-// Generate scans root one or two levels deep. A top-level dir with project
-// markers becomes a project; otherwise it is treated as a category and its
-// immediate children are scanned.
-func Generate(root string) Config {
-	cfg := Config{Settings: defaults()}
-	top, err := os.ReadDir(root)
-	if err != nil {
-		return cfg
+func applyDefaults(settings *Settings) {
+	if settings.Port == 0 {
+		settings.Port = defaultPort
 	}
-	for _, e := range top {
-		if !e.IsDir() || skipDir(e.Name()) {
-			continue
-		}
-		dir := filepath.Join(root, e.Name())
-		if hasMarker(dir) {
-			cfg.Projects = append(cfg.Projects, Project{Path: e.Name(), Name: e.Name()})
-			continue
-		}
-		// treat as category: scan its immediate children
-		children, err := os.ReadDir(dir)
-		if err != nil {
-			continue
-		}
-		for _, c := range children {
-			if !c.IsDir() || skipDir(c.Name()) {
-				continue
-			}
-			if hasMarker(filepath.Join(dir, c.Name())) {
-				cfg.Projects = append(cfg.Projects, Project{
-					Path:     filepath.ToSlash(filepath.Join(e.Name(), c.Name())),
-					Name:     c.Name(),
-					Category: e.Name(),
-				})
-			}
-		}
+	if settings.Terminal.IdleMinutes <= 0 {
+		settings.Terminal.IdleMinutes = 60
 	}
-	sort.Slice(cfg.Projects, func(i, j int) bool {
-		return cfg.Projects[i].Path < cfg.Projects[j].Path
-	})
-	return cfg
+	if settings.Terminal.Max <= 0 {
+		settings.Terminal.Max = 8
+	}
 }
 
-func skipDir(name string) bool {
-	switch name {
-	case ".git", ".cache", "node_modules", ".DS_Store", "projstat":
-		return true
-	}
-	return len(name) > 0 && name[0] == '.'
+// Generate returns instruction-defined projects using default settings. It is
+// retained as a discovery convenience; unlike the old implementation it never
+// writes projects.toml and recognizes only CLAUDE.md and AGENTS.md markers.
+func Generate(root string) Config {
+	discovery := Discover(root)
+	cfg, _, _ := Resolve(root, Config{Settings: defaults()}, discovery)
+	return cfg
 }
 
 // Save writes cfg to tomlPath.

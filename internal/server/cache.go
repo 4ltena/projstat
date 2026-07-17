@@ -93,7 +93,7 @@ func (c *cache) track(path string) {
 // 30s full sweep blank every LIVE badge, and reloadSessions would not put them
 // back: it only calls setLive when the derived session state *changes*, and a
 // session that is merely open does not change. The two layers own disjoint
-// fields — scan owns Stage/SubStage/Confidence, the event layer owns Live —
+// fields — scan owns Stage/SubStage, the event layer owns Live —
 // and neither may overwrite the other's.
 func (c *cache) put(p model.Project, fp string) {
 	c.mu.Lock()

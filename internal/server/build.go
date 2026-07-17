@@ -34,7 +34,6 @@ func buildOne(pc config.Project, root string, nowUnix int64) model.Project {
 		// missing path → mark unknown, keep scanning others
 		p.Stage = model.StagePlanning
 		p.SubStage = "不明（要確認）"
-		p.Confidence = model.ConfLow
 		return p
 	}
 
@@ -44,8 +43,7 @@ func buildOne(pc config.Project, root string, nowUnix int64) model.Project {
 	if ov := model.Stage(pc.StageOverride); ov != "" {
 		res.Stage = ov
 		res.SubStage = classify.DefaultSubStage(ov)
-		res.Confidence = model.ConfHigh
 	}
-	p.Stage, p.SubStage, p.Confidence = res.Stage, res.SubStage, res.Confidence
+	p.Stage, p.SubStage = res.Stage, res.SubStage
 	return p
 }

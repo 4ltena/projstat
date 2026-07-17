@@ -97,6 +97,53 @@ func TestAPIProjects(t *testing.T) {
 	}
 }
 
+func TestAPIProjectsIncludesInstructionDefinedProject(t *testing.T) {
+	root := t.TempDir()
+	mkfile(t, filepath.Join(root, "group", "marker-only", "AGENTS.md"), "# marker only")
+
+	cfg, err := config.Load(filepath.Join(root, "projects.toml"), root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := New(root, fstest.MapFS{}, cfg, Meta{Version: "test"}, Options{})
+	srv.cache.refresh(cfg, root, time.Now().Unix(), true, 1)
+	req := httptest.NewRequest(http.MethodGet, "/api/projects", nil)
+	req.Host = "127.0.0.1:7777"
+	rr := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rr, req)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("code = %d, body = %s", rr.Code, rr.Body.String())
+	}
+
+	var got []model.Project
+	if err := json.Unmarshal(rr.Body.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || got[0].Path != "group/marker-only" || got[0].Name != "marker-only" || got[0].Category != "group" {
+		t.Fatalf("projects = %+v", got)
+	}
+}
+
+func TestProjectPayloadsOmitRemovedClassificationFields(t *testing.T) {
+	srv := newTestServer(t)
+	req := httptest.NewRequest(http.MethodGet, "/api/projects", nil)
+	req.Host = "127.0.0.1:7777"
+	rr := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rr, req)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("code = %d", rr.Code)
+	}
+
+	for name, payload := range map[string][]byte{
+		"api":          rr.Body.Bytes(),
+		"sse snapshot": srv.snapshotJSON(),
+	} {
+		if bytes.Contains(payload, []byte(`"confidence"`)) || bytes.Contains(payload, []byte(`"hasClaudeMd"`)) {
+			t.Errorf("%s contains a removed classification field: %s", name, payload)
+		}
+	}
+}
+
 func TestAPIMeta(t *testing.T) {
 	root := t.TempDir()
 	mkfile(t, filepath.Join(root, "projects.toml"), "[settings]\nport = 7777\n")
@@ -304,7 +351,8 @@ func TestReloadSessionsMapsEventsOntoProjects(t *testing.T) {
 		t.Fatalf("cwd %q did not resolve onto project A: %+v", cwd, got[0])
 	}
 
-	// The event layer decorates Live and touches nothing the scan layer owns.
+	// The event layer decorates Live and touches neither stage field owned by the
+	// scan layer.
 	for _, p := range srv.cache.snapshot() {
 		if p.Path == "A" && !p.Live {
 			t.Fatal("project A has an open session but Live = false")

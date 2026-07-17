@@ -132,13 +132,11 @@ function collapse(sessions) {
 
 function renderProjects() {
   const q = document.getElementById("filter").value.toLowerCase();
-  const showLow = document.getElementById("lowconf").checked;
   for (const stage of STAGES) {
     const host = document.querySelector(`#projects-view .col[data-stage="${stage}"] .cards`);
     host.innerHTML = "";
     const items = state.projects
       .filter(p => p.stage === stage)
-      .filter(p => showLow || p.confidence !== "low")
       .filter(p => !q || (p.name + " " + (p.category || "")).toLowerCase().includes(q))
       .sort((a, b) => ((b.signals || {}).lastActivityUnix || 0) - ((a.signals || {}).lastActivityUnix || 0));
     for (const p of items) host.appendChild(card(p));
@@ -166,8 +164,7 @@ function card(p) {
     </div>
     ${s.hasProgress ? `<div class="bar"><i style="width:${pct}%"></i></div>
       <div class="sig">${s.tasksComplete}/${s.tasksTotal} タスク完了</div>` : ""}
-    <div class="sig">${bits.join(" / ")}</div>
-    <div class="conf ${esc(p.confidence)}">確信度: ${esc(p.confidence)}</div>`;
+    <div class="sig">${bits.join(" / ")}</div>`;
   el.addEventListener("click", () => openPane(p.path));
   return el;
 }
@@ -641,7 +638,6 @@ for (const btn of document.querySelectorAll(".tab")) {
 }
 document.getElementById("rescan").addEventListener("click", load);
 document.getElementById("filter").addEventListener("input", render);
-document.getElementById("lowconf").addEventListener("change", render);
 document.getElementById("pane-close").addEventListener("click", closePane);
 document.getElementById("pane-open").addEventListener("click", () => {
   const value = document.getElementById("pane-session").value;

@@ -1,9 +1,11 @@
 package config
 
 import (
+	"bytes"
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 func mkfile(t *testing.T, path string) {
@@ -59,16 +61,13 @@ func TestLoadTerminalDisabled(t *testing.T) {
 	}
 }
 
-func TestGenerate_DetectsProjectsAndCategories(t *testing.T) {
+func TestGenerate_DetectsInstructionDefinedProjects(t *testing.T) {
 	root := t.TempDir()
-	// top-level project (has go.mod)
-	mkfile(t, filepath.Join(root, "ProjectA", "go.mod"))
-	// category folder with projects inside (each has README)
-	mkfile(t, filepath.Join(root, "Cat1", "sub1", "README.md"))
+	mkfile(t, filepath.Join(root, "ProjectA", "AGENTS.md"))
+	mkfile(t, filepath.Join(root, "Cat1", "sub1", "CLAUDE.md"))
+	// Old heuristic markers no longer declare a project.
 	mkfile(t, filepath.Join(root, "Cat1", "LibX", "package.json"))
-	// top-level project detected solely by CLAUDE.md
 	mkfile(t, filepath.Join(root, "ToolY", "CLAUDE.md"))
-	// noise: a plain dir with nothing project-like
 	if err := os.MkdirAll(filepath.Join(root, "scratch"), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -84,8 +83,8 @@ func TestGenerate_DetectsProjectsAndCategories(t *testing.T) {
 	if cat := paths["Cat1/sub1"]; cat != "Cat1" {
 		t.Errorf("Cat1/sub1 category: got %q want Cat1", cat)
 	}
-	if _, ok := paths["Cat1/LibX"]; !ok {
-		t.Errorf("Cat1/LibX should be detected")
+	if _, ok := paths["Cat1/LibX"]; ok {
+		t.Errorf("Cat1/LibX has no instruction marker; it must not be detected")
 	}
 	if _, ok := paths["ToolY"]; !ok {
 		t.Errorf("ToolY should be detected via CLAUDE.md")
@@ -100,7 +99,7 @@ func TestGenerate_DetectsProjectsAndCategories(t *testing.T) {
 
 func TestSaveAndLoadRoundTrip(t *testing.T) {
 	root := t.TempDir()
-	mkfile(t, filepath.Join(root, "A", "go.mod"))
+	mkfile(t, filepath.Join(root, "A", "CLAUDE.md"))
 	cfg := Generate(root)
 	tomlPath := filepath.Join(root, "projects.toml")
 	if err := Save(cfg, tomlPath); err != nil {
@@ -115,19 +114,58 @@ func TestSaveAndLoadRoundTrip(t *testing.T) {
 	}
 }
 
-func TestLoad_GeneratesWhenMissing(t *testing.T) {
+func TestLoad_DiscoversWithoutCreatingMissingConfig(t *testing.T) {
 	root := t.TempDir()
-	mkfile(t, filepath.Join(root, "A", "go.mod"))
+	mkfile(t, filepath.Join(root, "A", "AGENTS.md"))
 	tomlPath := filepath.Join(root, "projects.toml")
-	cfg, err := Load(tomlPath, root) // file does not exist yet
+	cfg, err := Load(tomlPath, root)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(cfg.Projects) != 1 {
 		t.Fatalf("expected 1 generated project, got %d", len(cfg.Projects))
 	}
-	if _, err := os.Stat(tomlPath); err != nil {
-		t.Fatalf("Load should write the generated file: %v", err)
+	if _, err := os.Stat(tomlPath); !os.IsNotExist(err) {
+		t.Fatalf("Load must not create projects.toml, stat error = %v", err)
+	}
+}
+
+func TestInspectDoesNotModifyExistingConfig(t *testing.T) {
+	root := t.TempDir()
+	mkfile(t, filepath.Join(root, "detected", "CLAUDE.md"))
+	if err := os.MkdirAll(filepath.Join(root, "manual"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	tomlPath := filepath.Join(root, "projects.toml")
+	body := []byte("[settings]\nport = 8123\n\n[[project]]\npath = \"manual\"\nname = \"Manual\"\n")
+	if err := os.WriteFile(tomlPath, body, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	wantTime := time.Unix(1_700_000_000, 0)
+	if err := os.Chtimes(tomlPath, wantTime, wantTime); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg, report, err := Inspect(tomlPath, root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cfg.Projects) != 2 || len(report.Items) != 2 {
+		t.Fatalf("cfg=%+v report=%+v", cfg, report)
+	}
+	after, err := os.ReadFile(tomlPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(after, body) {
+		t.Fatalf("Inspect changed projects.toml: %q", after)
+	}
+	info, err := os.Stat(tomlPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !info.ModTime().Equal(wantTime) {
+		t.Fatalf("Inspect changed mtime: %v", info.ModTime())
 	}
 }
 

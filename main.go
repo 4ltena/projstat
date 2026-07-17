@@ -41,6 +41,8 @@ func main() {
 			os.Exit(runSessions(os.Args[2:], os.Stdout, os.Stderr))
 		case "classify":
 			os.Exit(runClassify(os.Args[2:], os.Stdout, os.Stderr))
+		case "audit":
+			os.Exit(runAudit(os.Args[2:], os.Stdout, os.Stderr))
 		}
 	}
 
@@ -64,7 +66,8 @@ func main() {
 
 	root := mustResolveRoot(rootFlag)
 	tomlPath := filepath.Join(root, "projects.toml")
-	cfg, err := config.Load(tomlPath, root) // generates on first run
+	cfg, auditReport, err := config.Inspect(tomlPath, root)
+	logConfigWarnings(auditReport)
 	if err != nil {
 		log.Fatalf("config: %v", err)
 	}
@@ -176,6 +179,17 @@ func main() {
 		log.Fatalf("projstat: HTTP server stopped: %v", serveErr)
 	}
 	fmt.Println("projstat: stopped")
+}
+
+func logConfigWarnings(report config.AuditReport) {
+	for _, warning := range report.Warnings {
+		log.Printf("projstat: project discovery warning: %s", warning)
+	}
+	for _, item := range report.Items {
+		for _, warning := range item.Warnings {
+			log.Printf("projstat: project discovery warning: %s", warning)
+		}
+	}
 }
 
 // shouldEnableTerminal applies precedence -no-terminal > config > platform.

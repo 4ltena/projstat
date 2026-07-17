@@ -62,20 +62,6 @@ func TestCollect_LooseCode(t *testing.T) {
 	}
 }
 
-func TestCollect_ClaudeMd(t *testing.T) {
-	withDir := t.TempDir()
-	write(t, filepath.Join(withDir, "CLAUDE.md"), "# project instructions")
-	if s := Collect(withDir); !s.HasClaudeMd {
-		t.Fatalf("CLAUDE.md present: HasClaudeMd=%v want true", s.HasClaudeMd)
-	}
-
-	withoutDir := t.TempDir()
-	write(t, filepath.Join(withoutDir, "README.md"), "# x")
-	if s := Collect(withoutDir); s.HasClaudeMd {
-		t.Fatalf("no CLAUDE.md: HasClaudeMd=%v want false", s.HasClaudeMd)
-	}
-}
-
 func TestCollect_SpecsPlansProgress(t *testing.T) {
 	dir := t.TempDir()
 	write(t, filepath.Join(dir, "docs/superpowers/specs/2026-06-16-x-design.md"), "# spec")

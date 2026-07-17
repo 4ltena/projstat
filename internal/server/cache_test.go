@@ -142,7 +142,7 @@ func TestSetLiveDoesNotDisturbTheScanLayer(t *testing.T) {
 	if !after.Live {
 		t.Fatal("setLive did not mark the project live")
 	}
-	if after.Stage != before.Stage || after.SubStage != before.SubStage || after.Confidence != before.Confidence {
+	if after.Stage != before.Stage || after.SubStage != before.SubStage {
 		t.Fatalf("the event layer moved the classification: %+v -> %+v", before, after)
 	}
 }

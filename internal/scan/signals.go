@@ -75,15 +75,6 @@ func Collect(absDir string) model.Signals {
 		s.DoneKeyword = hasExplicitDoneMarker(string(b))
 	}
 
-	// CLAUDE.md は、ユーザーがそのプロジェクト専用に Claude の指示を整備した印＝
-	// 「意図的に立ち上げた実プロジェクト」の強いシグナル。確信度の底上げに使う。
-	for _, name := range []string{"CLAUDE.md", "claude.md", "Claude.md"} {
-		if _, err := os.Stat(filepath.Join(absDir, name)); err == nil {
-			s.HasClaudeMd = true
-			break
-		}
-	}
-
 	s.LastActivityUnix = lastActivity(absDir, g.LastCommitUnix)
 	return s
 }

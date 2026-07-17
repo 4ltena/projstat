@@ -19,8 +19,6 @@ header h1 { font-size:1.1rem; margin:0; }
 .conn.ok  { color:var(--done); }
 .conn.bad { color:var(--blocked); }
 .controls { display:flex; gap:.6rem; align-items:center; margin-left:auto; }
-/* 確信度フィルタはプロジェクトビューにしか効かない。セッションビューでは隠す。 */
-body:not(.view-projects) .only-projects { display:none; }
 .controls input[type=text] { background:var(--card); border:1px solid var(--line);
        color:var(--fg); padding:.3rem .5rem; border-radius:6px; }
 button { background:var(--card); color:var(--fg); border:1px solid var(--line);
@@ -78,8 +76,6 @@ table.sessions tbody tr:hover { background:var(--card); }
 .live { font-size:.65rem; letter-spacing:.05em; padding:0 .35rem; border-radius:10px;
         background:rgba(158,206,106,.15); color:var(--done); border:1px solid var(--done); }
 .sig { font-size:.75rem; color:var(--mut); display:flex; flex-wrap:wrap; gap:.6rem; }
-.conf { font-size:.7rem; }
-.conf.low { color:#f7768e; } .conf.medium { color:var(--code); } .conf.high { color:var(--done); }
 .ver {
   text-align: center;
   padding: 12px;
