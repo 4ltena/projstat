@@ -19,6 +19,9 @@ jobs:
         with:
           go-version-file: go.mod
           check-latest: true
+      - run: node --check web/app.js
+      - run: node --check web/batch.js
+      - run: node --test web/batch.test.js
       - run: go vet ./...
       - run: go test ./...
       - name: Build for Windows (the terminal layer is stubbed there)
