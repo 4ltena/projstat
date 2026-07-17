@@ -5,13 +5,14 @@ import (
 	"crypto/sha256"
 	"fmt"
 	"io/fs"
+	"regexp"
 	"testing"
 )
 
 func TestStaticDoesNotExposeConfidenceControls(t *testing.T) {
 	t.Parallel()
 
-	for _, name := range []string{"index.html", "app.js", "style.css"} {
+	for _, name := range []string{"index.html", "app.js", "batch.js", "style.css"} {
 		name := name
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -25,6 +26,63 @@ func TestStaticDoesNotExposeConfidenceControls(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestStaticIncludesBatchTerminalControls(t *testing.T) {
+	t.Parallel()
+
+	index, err := fs.ReadFile(Static, "index.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, marker := range [][]byte{
+		[]byte(`id="batch-toolbar"`),
+		[]byte(`id="batch-toolbar-status"`),
+		[]byte(`id="batch-panel"`),
+		[]byte(`id="batch-input"`),
+		[]byte(`id="batch-append-enter"`),
+		[]byte(`src="batch.js"`),
+	} {
+		if !bytes.Contains(index, marker) {
+			t.Errorf("index.html does not contain %q", marker)
+		}
+	}
+	if bytes.Index(index, []byte(`src="batch.js"`)) > bytes.Index(index, []byte(`src="app.js"`)) {
+		t.Fatal("batch.js must load before app.js")
+	}
+
+	batch, err := fs.ReadFile(Static, "batch.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, marker := range [][]byte{
+		[]byte("buildOpenRequest"),
+		[]byte("buildInputRequest"),
+		[]byte("summarizeResults"),
+	} {
+		if !bytes.Contains(batch, marker) {
+			t.Errorf("batch.js does not contain %q", marker)
+		}
+	}
+}
+
+func TestAppReferencesExistingElementIDs(t *testing.T) {
+	t.Parallel()
+	index, err := fs.ReadFile(Static, "index.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	app, err := fs.ReadFile(Static, "app.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	re := regexp.MustCompile(`getElementById\("([^"]+)"\)`)
+	for _, match := range re.FindAllSubmatch(app, -1) {
+		marker := []byte(`id="` + string(match[1]) + `"`)
+		if !bytes.Contains(index, marker) {
+			t.Errorf("app.js references missing element %q", match[1])
+		}
 	}
 }
 

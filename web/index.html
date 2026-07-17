@@ -36,6 +36,32 @@
     </main>
 
     <main id="projects-view" hidden>
+      <section id="batch-toolbar" class="batch-toolbar" aria-label="端末の一括操作">
+        <strong>一括シェル</strong>
+        <span id="batch-selected-count">0件選択</span>
+        <span id="batch-toolbar-status" class="batch-toolbar-status" aria-live="polite"></span>
+        <button id="batch-select-visible" type="button">表示中を選択</button>
+        <button id="batch-clear-projects" type="button">選択解除</button>
+        <button id="batch-start" class="primary" type="button" disabled>選択した端末を開く</button>
+      </section>
+
+      <section id="batch-panel" class="batch-panel" aria-label="一括端末コントローラー" hidden>
+        <header class="batch-head">
+          <label for="batch-picker">バッチ</label>
+          <select id="batch-picker"></select>
+          <button id="batch-stop" class="danger" type="button">全停止</button>
+        </header>
+        <div id="batch-terms" class="batch-terms"></div>
+        <label class="batch-input-label" for="batch-input">選択した端末への入力</label>
+        <textarea id="batch-input" rows="3" spellcheck="false" placeholder="送る文字列を入力。自動では実行されません。"></textarea>
+        <div class="batch-actions">
+          <label><input id="batch-append-enter" type="checkbox"> 末尾にEnterを追加</label>
+          <button id="batch-send" class="primary" type="button" disabled>確認して送信</button>
+        </div>
+        <p id="batch-status" class="batch-status" aria-live="polite"></p>
+        <ul id="batch-results" class="batch-results"></ul>
+      </section>
+
       <section class="col" data-stage="planning"><h2>企画中</h2><div class="cards"></div></section>
       <section class="col" data-stage="coding"><h2>コーディング中</h2><div class="cards"></div></section>
       <section class="col" data-stage="done"><h2>完成済</h2><div class="cards"></div></section>
@@ -73,6 +99,7 @@
   <footer id="meta" class="ver"></footer>
   <script src="vendor/xterm/xterm.js"></script>
   <script src="vendor/xterm/addon-fit.js"></script>
+  <script src="batch.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

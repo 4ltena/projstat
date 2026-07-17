@@ -12,6 +12,7 @@ function token() {
 }
 
 const TOKEN = token();
+const BatchTools = window.ProjstatBatch;
 const STAGES = ["planning", "coding", "done"];
 const STATUS_LABEL = {
   blocked: "許可待ち",
@@ -32,6 +33,12 @@ let liveTermInfos = [];
 let terminalGeneration = 0;
 let terminalEnabled = false;
 let serverPlatform = "";
+let terminalBatches = [];
+let activeBatchID = "";
+let batchSelectionID = "";
+let batchSelectedProjects = new Set();
+let batchSelectedTerminals = new Set();
+let batchBusy = false;
 
 function apply(next) {
   // 同じ内容の再描画は捨てる。全再構築のたびに選択やホバーが飛ぶのを防ぐ。
@@ -141,6 +148,8 @@ function renderProjects() {
       .sort((a, b) => ((b.signals || {}).lastActivityUnix || 0) - ((a.signals || {}).lastActivityUnix || 0));
     for (const p of items) host.appendChild(card(p));
   }
+  renderBatchControls();
+  renderBatchPanel();
 }
 
 function card(p) {
@@ -165,11 +174,31 @@ function card(p) {
     ${s.hasProgress ? `<div class="bar"><i style="width:${pct}%"></i></div>
       <div class="sig">${s.tasksComplete}/${s.tasksTotal} タスク完了</div>` : ""}
     <div class="sig">${bits.join(" / ")}</div>`;
-  el.addEventListener("click", () => openPane(p.path));
+  const picker = document.createElement("label");
+  picker.className = "batch-pick";
+  picker.title = "一括シェルの対象に追加";
+  const checkbox = document.createElement("input");
+  checkbox.type = "checkbox";
+  checkbox.checked = batchSelectedProjects.has(p.path);
+  checkbox.setAttribute("aria-label", `${p.name}を一括シェルの対象にする`);
+  checkbox.addEventListener("click", event => event.stopPropagation());
+  checkbox.addEventListener("change", event => {
+    event.stopPropagation();
+    if (checkbox.checked) batchSelectedProjects.add(p.path);
+    else batchSelectedProjects.delete(p.path);
+    renderBatchControls();
+  });
+  picker.addEventListener("click", event => event.stopPropagation());
+  picker.appendChild(checkbox);
+  el.querySelector(".top").prepend(picker);
+  el.addEventListener("click", event => {
+    if (event.target instanceof Element && event.target.closest(".batch-pick")) return;
+    openPane(p.path);
+  });
   return el;
 }
 
-async function openPane(key) {
+async function openPane(key, terminalID = "") {
   const project = state.projects.find(p => p.path === key);
   if (!project) return;
 
@@ -219,7 +248,8 @@ async function openPane(key) {
   pane.handoff = handoff;
   renderHandoff();
   renderSessionSelect();
-  autoOpenTerminal();
+  if (terminalID) attach(terminalID, key);
+  else autoOpenTerminal();
 }
 
 function closePane() {
@@ -384,7 +414,7 @@ async function openTerminal(engine, sessionId) {
 
   const project = pane.project;
   const existing = liveTermInfos
-    .filter(term => term.project === project && term.engine === engine && term.sessionId === (sessionId || ""))
+    .filter(term => !term.batchId && term.project === project && term.engine === engine && term.sessionId === (sessionId || ""))
     .sort((a, b) => new Date(b.startedAt) - new Date(a.startedAt))[0];
   if (existing) {
     attach(existing.id, project);
@@ -519,6 +549,263 @@ async function refreshTerms() {
   }
 }
 
+function visibleProjectKeys() {
+  return BatchTools.visibleProjectKeys(state.projects, document.getElementById("filter").value);
+}
+
+function renderBatchControls() {
+  const count = batchSelectedProjects.size;
+  document.getElementById("batch-selected-count").textContent = `${count}件選択`;
+  document.getElementById("batch-start").disabled = batchBusy || count === 0 || !TOKEN || !terminalEnabled;
+  document.getElementById("batch-select-visible").disabled = batchBusy || !TOKEN || !terminalEnabled;
+  document.getElementById("batch-clear-projects").disabled = batchBusy || count === 0;
+}
+
+function activeBatch() {
+  return terminalBatches.find(batch => batch.id === activeBatchID) || null;
+}
+
+function activateBatch(id) {
+  activeBatchID = id || "";
+  batchSelectionID = activeBatchID;
+  const batch = activeBatch();
+  batchSelectedTerminals = new Set(
+    batch ? batch.terminals.filter(term => term.state === "running").map(term => term.id) : [],
+  );
+  document.getElementById("batch-results").innerHTML = "";
+}
+
+function renderBatchPanel() {
+  const panel = document.getElementById("batch-panel");
+  let batch = activeBatch();
+  if (!batch && terminalBatches.length > 0) {
+    activateBatch(terminalBatches[0].id);
+    batch = activeBatch();
+  }
+  panel.hidden = !batch;
+  if (!batch) return;
+
+  const picker = document.getElementById("batch-picker");
+  picker.innerHTML = "";
+  for (const candidate of terminalBatches) {
+    const option = document.createElement("option");
+    option.value = candidate.id;
+    option.textContent = `${new Date(candidate.createdAt).toLocaleTimeString("ja-JP", { hour: "2-digit", minute: "2-digit" })} · ${candidate.terminals.length}端末`;
+    option.selected = candidate.id === batch.id;
+    picker.appendChild(option);
+  }
+
+  const allowed = new Set(batch.terminals.filter(term => term.state === "running").map(term => term.id));
+  if (batchSelectionID !== batch.id) activateBatch(batch.id);
+  else batchSelectedTerminals = new Set([...batchSelectedTerminals].filter(id => allowed.has(id)));
+
+  const host = document.getElementById("batch-terms");
+  host.innerHTML = "";
+  for (const terminal of batch.terminals) {
+    const row = document.createElement("div");
+    row.className = "batch-term";
+
+    const checkbox = document.createElement("input");
+    checkbox.type = "checkbox";
+    checkbox.checked = batchSelectedTerminals.has(terminal.id);
+    checkbox.disabled = batchBusy || terminal.state !== "running";
+    checkbox.setAttribute("aria-label", `${terminal.project}を一括入力の対象にする`);
+    checkbox.addEventListener("change", () => {
+      if (checkbox.checked) batchSelectedTerminals.add(terminal.id);
+      else batchSelectedTerminals.delete(terminal.id);
+      updateBatchActionButtons();
+    });
+
+    const project = document.createElement("span");
+    project.className = "project";
+    project.textContent = terminal.project;
+    const stateEl = document.createElement("span");
+    stateEl.className = `state ${terminal.state}`;
+    stateEl.textContent = terminal.state === "running" ? "稼働中" : "終了";
+    const show = document.createElement("button");
+    show.type = "button";
+    show.textContent = "表示";
+    show.disabled = batchBusy || terminal.state !== "running";
+    show.addEventListener("click", () => openPane(terminal.project, terminal.id));
+    row.append(checkbox, project, stateEl, show);
+    host.appendChild(row);
+  }
+  document.getElementById("batch-stop").disabled = batchBusy;
+  updateBatchActionButtons();
+}
+
+function updateBatchActionButtons() {
+  const input = document.getElementById("batch-input").value;
+  document.getElementById("batch-send").disabled = batchBusy || batchSelectedTerminals.size === 0 || input.length === 0;
+}
+
+function setBatchStatus(message, error = false) {
+  const el = document.getElementById("batch-status");
+  el.textContent = message;
+  el.className = error ? "batch-status error" : "batch-status";
+  const toolbar = document.getElementById("batch-toolbar-status");
+  toolbar.textContent = message;
+  toolbar.className = error ? "batch-toolbar-status error" : "batch-toolbar-status";
+}
+
+function renderBatchResults(results) {
+  const host = document.getElementById("batch-results");
+  host.innerHTML = "";
+  for (const result of results || []) {
+    const item = document.createElement("li");
+    item.className = result.status || "unknown";
+    item.textContent = `${result.project}: ${result.status || "unknown"}`;
+    host.appendChild(item);
+  }
+}
+
+function setBatchBusy(value) {
+  batchBusy = value;
+  renderBatchControls();
+  renderBatchPanel();
+}
+
+async function refreshBatches() {
+  if (!TOKEN) return;
+  try {
+    const response = await fetch("/api/term/batches", { headers: { "Authorization": `Bearer ${TOKEN}` } });
+    if (!response.ok) return;
+    terminalBatches = await response.json();
+    if (!terminalBatches.some(batch => batch.id === activeBatchID)) {
+      activateBatch(terminalBatches[0]?.id || "");
+    }
+    if (view === "projects") renderProjects();
+  } catch (err) {
+    console.debug("terminal batch list unavailable", err);
+  }
+}
+
+async function startTerminalBatch() {
+  await metaPromise;
+  if (!TOKEN || !terminalEnabled || batchBusy) return;
+
+  let request;
+  try {
+    request = BatchTools.buildOpenRequest([...batchSelectedProjects]);
+  } catch (err) {
+    setBatchStatus("プロジェクトを選択してください。", true);
+    return;
+  }
+  const names = request.projects.join("\n");
+  if (!window.confirm(`${request.projects.length}件のプロジェクトで専用シェルを起動します。\n\n${names}`)) return;
+
+  setBatchBusy(true);
+  setBatchStatus("一括シェルを起動しています…");
+  try {
+    const response = await fetch("/api/term/batches", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "Authorization": `Bearer ${TOKEN}` },
+      body: JSON.stringify(request),
+    });
+    if (response.status === 429) {
+      const capacity = await response.json();
+      setBatchStatus(`端末上限 ${capacity.limit} に対して空きは ${capacity.available} 件です。対象を減らすか設定を変更してください。`, true);
+      return;
+    }
+    if (!response.ok) {
+      setBatchStatus(`一括シェルを起動できませんでした (${response.status})`, true);
+      return;
+    }
+    const batch = await response.json();
+    terminalBatches = terminalBatches.filter(existing => existing.id !== batch.id);
+    terminalBatches.push(batch);
+    activateBatch(batch.id);
+    batchSelectedProjects.clear();
+    await refreshTerms();
+    renderProjects();
+    setBatchStatus(`${batch.terminals.length}件の専用シェルを起動しました。`);
+  } catch (err) {
+    setBatchStatus("起動結果を確認できません。自動再試行はしていません。", true);
+  } finally {
+    setBatchBusy(false);
+  }
+}
+
+async function sendBatchInput() {
+  const batch = activeBatch();
+  if (!batch || batchBusy) return;
+  let request;
+  try {
+    request = BatchTools.buildInputRequest(
+      [...batchSelectedTerminals],
+      document.getElementById("batch-input").value,
+      document.getElementById("batch-append-enter").checked,
+    );
+  } catch (err) {
+    setBatchStatus(
+      err.message === "input is too large" ? "入力はUTF-8で16 KiB以下にしてください。" : "入力と送信先を確認してください。",
+      true,
+    );
+    return;
+  }
+
+  const projects = batch.terminals
+    .filter(terminal => batchSelectedTerminals.has(terminal.id))
+    .map(terminal => terminal.project);
+  const suffix = document.getElementById("batch-append-enter").checked ? "\n[末尾にEnterを追加]" : "";
+  const input = document.getElementById("batch-input").value;
+  if (!window.confirm(`${projects.length}件の端末へ次の入力を送ります。自動再送はしません。\n\n${projects.join("\n")}\n\n--- 入力 ---\n${input}${suffix}`)) return;
+
+  setBatchBusy(true);
+  setBatchStatus("入力を送信しています…");
+  try {
+    const response = await fetch(`/api/term/batches/${encodeURIComponent(batch.id)}/input`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "Authorization": `Bearer ${TOKEN}` },
+      body: JSON.stringify(request),
+    });
+    if (!response.ok) {
+      setBatchStatus(`入力を送信できませんでした (${response.status})。自動再送はしていません。`, true);
+      return;
+    }
+    const body = await response.json();
+    renderBatchResults(body.results);
+    const counts = BatchTools.summarizeResults(body.results);
+    setBatchStatus(`送信済み ${counts.written || 0}件、終了済み ${counts.exited || 0}件、失敗 ${counts.failed || 0}件。`);
+  } catch (err) {
+    setBatchStatus("送信結果は不明です。重複実行を避けるため自動再送はしていません。", true);
+  } finally {
+    setBatchBusy(false);
+  }
+}
+
+async function stopTerminalBatch() {
+  const batch = activeBatch();
+  if (!batch || batchBusy) return;
+  if (!window.confirm(`${batch.terminals.length}件のバッチ専用シェルを停止します。個別端末には影響しません。`)) return;
+
+  setBatchBusy(true);
+  setBatchStatus("バッチ専用シェルを停止しています…");
+  try {
+    const response = await fetch(`/api/term/batches/${encodeURIComponent(batch.id)}`, {
+      method: "DELETE",
+      headers: { "Authorization": `Bearer ${TOKEN}` },
+    });
+    if (!response.ok) {
+      setBatchStatus(`停止できませんでした (${response.status})`, true);
+      return;
+    }
+    const body = await response.json();
+    for (const terminal of batch.terminals) terminal.state = "exited";
+    batchSelectedTerminals.clear();
+    renderBatchPanel();
+    renderBatchResults(body.results);
+    const counts = BatchTools.summarizeResults(body.results);
+    setBatchStatus(`停止 ${counts.stopped || 0}件、すでに終了 ${counts.exited || 0}件。`);
+    await refreshTerms();
+    if (view === "projects") renderProjects();
+  } catch (err) {
+    setBatchStatus("停止結果を確認できません。端末一覧を再読み込みしてください。", true);
+  } finally {
+    setBatchBusy(false);
+  }
+}
+
 function clampPaneWidth(width) {
   return Math.min(Math.max(width, 320), Math.max(320, window.innerWidth * 0.5));
 }
@@ -647,11 +934,29 @@ document.getElementById("pane-open").addEventListener("click", () => {
 document.getElementById("pane-session").addEventListener("change", () => {
   document.getElementById("pane-open").click();
 });
+document.getElementById("batch-select-visible").addEventListener("click", () => {
+  batchSelectedProjects = new Set(BatchTools.mergeVisibleSelection(
+    [...batchSelectedProjects], visibleProjectKeys(), true,
+  ));
+  renderProjects();
+});
+document.getElementById("batch-clear-projects").addEventListener("click", () => {
+  batchSelectedProjects.clear();
+  renderProjects();
+});
+document.getElementById("batch-start").addEventListener("click", startTerminalBatch);
+document.getElementById("batch-picker").addEventListener("change", event => {
+  activateBatch(event.target.value);
+  renderBatchPanel();
+});
+document.getElementById("batch-input").addEventListener("input", updateBatchActionButtons);
+document.getElementById("batch-send").addEventListener("click", sendBatchInput);
+document.getElementById("batch-stop").addEventListener("click", stopTerminalBatch);
 
 // 経過時間は1秒ごとに動かす。イベントが来なくても「5分前」が古びないように。
 setInterval(() => { if (view === "sessions") renderSessions(); }, 1000);
 setInterval(async () => {
-  await refreshTerms();
+  await Promise.all([refreshTerms(), refreshBatches()]);
   if (view === "projects") renderProjects();
 }, 5000);
 
@@ -660,6 +965,7 @@ async function loadMeta() {
     const m = await (await fetch("/api/meta")).json();
     terminalEnabled = Boolean(m.terminalEnabled);
     serverPlatform = m.platform || "";
+    if (terminalEnabled) await refreshBatches();
     const v = m.version && m.version !== "dev" ? `v${m.version}` : "";
     const el = document.getElementById("meta");
     if (el && v) el.textContent = `projstat ${esc(v)}`;
@@ -672,5 +978,6 @@ const metaPromise = loadMeta();
 load();
 connect();
 refreshTerms();
+refreshBatches();
 restorePaneWidth();
 enablePaneResize();

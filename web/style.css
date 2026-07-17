@@ -24,8 +24,49 @@ header h1 { font-size:1.1rem; margin:0; }
 button { background:var(--card); color:var(--fg); border:1px solid var(--line);
          padding:.3rem .7rem; border-radius:6px; cursor:pointer; }
 button:hover { border-color:var(--mut); }
+button:disabled { cursor:not-allowed; opacity:.5; }
+button.primary { background:#2b6cb0; color:#fff; border-color:#2b6cb0; }
+button.danger { color:var(--blocked); border-color:var(--blocked); }
 #projects-view { display:grid; grid-template-columns:repeat(3,1fr); gap:1rem; padding:1rem; }
 #projects-view[hidden] { display:none; }
+
+.batch-toolbar { grid-column:1 / -1; position:static; display:flex; align-items:center; gap:.55rem;
+                 padding:.55rem .7rem; border:1px solid var(--line); border-radius:8px;
+                 background:var(--card); }
+.batch-toolbar strong { margin-right:.25rem; }
+.batch-toolbar #batch-selected-count { color:var(--mut); }
+.batch-toolbar-status { color:var(--mut); margin-right:auto; overflow:hidden;
+                        text-overflow:ellipsis; white-space:nowrap; }
+.batch-toolbar-status.error { color:var(--blocked); }
+.batch-panel { grid-column:1 / -1; padding:.75rem; border:1px solid #2b6cb0;
+               border-radius:8px; background:#12151c; }
+.batch-panel[hidden] { display:none; }
+.batch-head { position:static; display:flex; align-items:center; gap:.6rem; padding:0 0 .6rem;
+              border:0; background:transparent; }
+.batch-head label, .batch-input-label { font-size:.75rem; color:var(--mut); }
+.batch-head select { min-width:14rem; max-width:100%; background:var(--card); color:inherit;
+                     border:1px solid var(--line); border-radius:4px; padding:.3rem; }
+.batch-head .danger { margin-left:auto; }
+.batch-terms { display:grid; grid-template-columns:repeat(auto-fill,minmax(15rem,1fr));
+               gap:.4rem; margin-bottom:.7rem; }
+.batch-term { display:grid; grid-template-columns:auto minmax(0,1fr) auto auto; align-items:center;
+              gap:.45rem; padding:.4rem .5rem; border:1px solid var(--line); border-radius:6px; }
+.batch-term .project { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.batch-term .state { font-size:.7rem; color:var(--mut); }
+.batch-term .state.exited { color:var(--failed); }
+.batch-input-label { display:block; margin-bottom:.25rem; }
+#batch-input { width:100%; resize:vertical; min-height:4.5rem; padding:.55rem;
+               color:var(--fg); background:#0b0e14; border:1px solid var(--line);
+               border-radius:6px; font:inherit; }
+.batch-actions { display:flex; align-items:center; gap:.7rem; margin-top:.5rem; }
+.batch-actions label { color:var(--mut); }
+.batch-actions .primary { margin-left:auto; }
+.batch-status { min-height:1.4em; margin:.45rem 0 0; color:var(--mut); }
+.batch-status.error { color:var(--blocked); }
+.batch-results { display:grid; grid-template-columns:repeat(auto-fill,minmax(13rem,1fr));
+                 gap:.25rem .8rem; margin:.35rem 0 0; padding:0; list-style:none;
+                 font-size:.75rem; color:var(--mut); }
+.batch-results .failed, .batch-results .exited { color:var(--failed); }
 
 /* セッションビュー。行は詰める。一目で何行あるかを数えられることが要件。 */
 #sessions-view { padding:1rem; }
@@ -140,10 +181,18 @@ body.resizing-pane { cursor:col-resize; user-select:none; }
 
 .card { cursor:pointer; }
 .card.selected { outline:2px solid #2b6cb0; }
+.card .batch-pick { display:inline-flex; align-items:center; margin:0; }
+.card .batch-pick input { margin:0; accent-color:#2b6cb0; }
 .card .term-on { font-size:.65rem; padding:0 .3rem; border-radius:3px;
                  background:#276749; color:#c6f6d5; }
 
 @media (max-width:900px) {
+  #projects-view { grid-template-columns:1fr; }
+  .batch-toolbar { align-items:stretch; flex-wrap:wrap; }
+  .batch-toolbar #batch-selected-count { flex:1 1 auto; }
+  .batch-toolbar-status { order:2; flex:1 1 100%; white-space:normal; }
+  .batch-head { flex-wrap:wrap; }
+  .batch-head select { flex:1 1 auto; min-width:0; }
   .pane { position:fixed; inset:0; z-index:20; max-width:none; min-width:0; }
   .pane-resizer { display:none; }
 }
