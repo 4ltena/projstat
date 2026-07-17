@@ -201,6 +201,15 @@ from that project's root. The selector can switch to another Claude/Codex sessio
 or open a login shell. Closing the pane leaves the PTY alive on the server so the browser can attach
 to the same terminal again.
 
+To run the same shell operation across projects, select the project-card checkboxes and choose
+"Open selected terminals" to start dedicated login shells for a batch. "Select visible" adds only
+cards that match the current name and category filters. Selecting a card does not start a process.
+The batch input sends the same UTF-8 bytes to each checked terminal. Adding Enter is off by default,
+and the UI confirms both the input and its targets before sending. Results are shown per terminal,
+and projstat does not retry automatically when the transport result is uncertain. Stopping a batch
+terminates only its dedicated terminals, without touching terminals in the detail pane. The initial
+implementation starts login shells only; it does not resume Claude or Codex sessions in bulk.
+
 The session list is built by reading `~/.claude/projects` and `~/.codex/sessions`, then mapping the cwd
 stored inside each transcript to the effective project list fixed at startup. The index and
 conversation titles exist in memory only; projstat neither saves nor modifies transcripts. Disable
@@ -223,6 +232,8 @@ protects the terminal API with the following boundaries:
   the browser's same-origin policy or CORS alone; without this check, another page open in the browser
   could drive the shell.
 - The browser never supplies a cwd. It sends a project key, and the server resolves the configured path.
+- Batch operations pass the same token, Host, and Origin checks, and the server verifies that each
+  terminal belongs to the requested batch.
 
 Pass `-no-terminal` or disable the feature in `projects.toml` when it is not needed. Windows does not
 start a PTY; the session and project views continue to work. When the embedded terminal is
@@ -235,9 +246,13 @@ enabled = false
 ```
 
 Defaults are eight concurrent terminals, 64 KiB of scrollback per terminal, and reclamation after
-60 minutes with no subscriber and no output. Configure `max` and `idle_minutes` under
-`[settings.terminal]`. On SIGINT or SIGTERM, projstat terminates every child process before exiting.
-It performs the same cleanup if the HTTP server stops unexpectedly.
+60 minutes with no subscriber and no output. Individual and batch terminals share the same `max`.
+If there is not enough capacity for every requested project, the whole batch fails without starting
+a subset or evicting an existing terminal. Reduce the selection or raise `max` before trying again.
+Batch input is limited to 16 KiB. projstat does not persist batch input, terminal output, or the
+in-memory batch registry. Configure `max` and `idle_minutes` under `[settings.terminal]`. On SIGINT or
+SIGTERM, projstat terminates every child process before exiting. It performs the same cleanup if the
+HTTP server stops unexpectedly.
 
 ## Claude Code hooks
 

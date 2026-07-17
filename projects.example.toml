@@ -17,7 +17,7 @@ port = 7777
 # 守っている。要らなければ enabled = false（または -no-terminal）。
 [settings.terminal]
 enabled = true
-max = 8            # 同時に開ける端末の数
+max = 8            # 個別端末と一括シェルで共有する上限。一括起動は空き不足なら全件失敗する
 idle_minutes = 60  # 誰も繋いでおらず出力も無い端末を回収するまでの分数
 
 # セッション一覧に会話の冒頭を出すかどうか。false にすると時刻とエンジン名だけになる。
