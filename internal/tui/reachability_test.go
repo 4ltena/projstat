@@ -107,16 +107,22 @@ func reachableKeyNames() map[string]bool {
 
 // declaredKeyOwners walks every Binding declared anywhere in this package —
 // GlobalKeys, chromeKeys() (the panel-cycling/screen-mode/prompt-opening
-// keys the layout itself declares), every side panel's own Bindings(), the
+// keys the layout itself declares), extraKeys() (the palette-only actions
+// that currently declare no keys at all, but are walked here too against
+// the day one of them gains one), every side panel's own Bindings(), the
 // main panel's Bindings(), and the search/filter prompt's Bindings() — and
 // maps each declared key string to a description of where it came from, for
 // a legible failure message.
 //
-// It picks these up automatically rather than from a hand-maintained list:
-// a *dashboard is constructed once, and every source is read off of it (or
-// off the real package-level vars), so a future task that adds a key to any
-// panel's Bindings(), to chromeKeys(), or to GlobalKeys is covered the
-// moment it is declared, with nothing here to also remember to update.
+// The first five of those six sources are read through
+// dashboard.allBindingScopes() (app.go) rather than re-walked by hand here:
+// the command palette needs the exact same enumeration in production, and a
+// rule that already lived in two places (this file's own walk, and
+// HelpSections' per-frame "Local" grouping) should not grow a third,
+// independent copy — see palette.go's own doc comment. A future task that
+// adds a key to any panel's Bindings(), to chromeKeys(), or to GlobalKeys is
+// covered the moment it is declared, with nothing here to also remember to
+// update.
 func declaredKeyOwners(t *testing.T) map[string]string {
 	t.Helper()
 	d := newDashboard(state.Snapshot{})
@@ -132,22 +138,23 @@ func declaredKeyOwners(t *testing.T) map[string]string {
 		}
 	}
 
-	collect("GlobalKeys", GlobalKeys)
-	collect("chromeKeys", d.chromeKeys())
-	for _, ctx := range d.layout.Sides() {
-		collect(ctx.Key()+".Bindings()", ctx.Bindings())
+	for _, scope := range d.allBindingScopes() {
+		collect(scope.Name, scope.Set)
 	}
-	collect(d.main.Key()+".Bindings()", d.main.Bindings())
-	// The search/filter prompt is the one Context none of the above reach on
-	// their own (it only exists once "/" or Ctrl+S is pressed) — construct
-	// one directly. Its own Bindings() only ever declares three named keys
-	// (Backspace, Enter, Esc); ordinary typed characters, Japanese included,
-	// bypass declared-spelling matching entirely via handleKey's textInput
-	// catch-all (app.go), so there is nothing further for this sweep to
-	// enumerate on that side — but keeping this collect call here still
-	// costs nothing and covers the day prompt.Bindings() grows another named
-	// key.
+	// The search/filter prompt is the one Context allBindingScopes does not
+	// reach on its own (it only exists once "/" or Ctrl+S is pressed) —
+	// construct one directly. Its own Bindings() only ever declares three
+	// named keys (Backspace, Enter, Esc); ordinary typed characters,
+	// Japanese included, bypass declared-spelling matching entirely via
+	// handleKey's textInput catch-all (app.go), so there is nothing further
+	// for this sweep to enumerate on that side — but keeping this collect
+	// call here still costs nothing and covers the day prompt.Bindings()
+	// grows another named key. The command palette (":") is the same
+	// situation one layer up: its own Bindings() only exist once ":" is
+	// pressed, so it is likewise constructed directly here rather than
+	// reached through allBindingScopes.
 	collect("prompt.Bindings()", newPrompt("", nil, nil, nil).Bindings())
+	collect("palette.Bindings()", newPalette(nil, nil, func() {}).Bindings())
 
 	return owners
 }

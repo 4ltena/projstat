@@ -64,6 +64,14 @@ func Run(opts Options) error {
 	d := newDashboard(snap)
 	d.annots = store
 	d.undo = NewUndoStack(undoStackLimit)
+	// reload is the palette-only action wired here rather than in
+	// newDashboard: it needs opts.Root, which only Run has, the same reason
+	// d.annots and d.undo are assigned here rather than built inside
+	// newDashboard itself. See reloadBoard's own doc comment for why this
+	// exists and why it is deliberately never bound to a key.
+	d.reload = func() (state.Snapshot, error) {
+		return loadSnapshot(opts.Root, d.annots.All(), time.Now().Unix())
+	}
 
 	app := tview.NewApplication()
 	d.wire(app)
@@ -160,10 +168,11 @@ type dashboard struct {
 	// startFilter, and prompt.go's own doc comment.
 	prompt *prompt
 
-	// pages holds the board (always visible) and the ? screen (shown only
-	// while helpOpen) as two overlapping full-screen layers — see
-	// openHelp/closeHelp and redraw's own doc comment on why totalW/totalH
-	// are read off pages rather than off root.
+	// pages holds the board (always visible), the ? screen (shown only
+	// while helpOpen), and the command palette (shown only while palette
+	// is non-nil) as overlapping layers — see openHelp/closeHelp,
+	// openPalette/closePalette, and redraw's own doc comment on why
+	// totalW/totalH are read off pages rather than off root.
 	pages    *tview.Pages
 	helpView *tview.TextView
 	help     *helpScreen
@@ -173,6 +182,25 @@ type dashboard struct {
 	// the same "adjust freely, clamp at render time" idiom list.clamp
 	// (panel_list.go) already uses for the four side panels' cursors.
 	helpScroll int
+
+	// palette is ":" — see palette.go's own doc comment. Non-nil only while
+	// the overlay is open, the same nil-as-closed convention d.prompt
+	// already uses, and checked the same way in footerText/redraw.
+	palette *palette
+	// paletteView is the bordered box the overlay's own query line and
+	// filtered list are drawn into every frame (refreshPalette); paletteRow
+	// and paletteCol are the two nested Flexes that center it — a fixed-size
+	// item between two proportional spacers on each axis, tview's own
+	// standard "centered modal" shape — rather than covering the whole
+	// screen the way d.helpView does, so the board stays visible around it.
+	paletteView *tview.TextView
+	paletteRow  *tview.Flex
+	paletteCol  *tview.Flex
+	// reload re-runs loadSnapshot and is nil until Run assigns it (the same
+	// nil-guard convention d.annots and d.undo already use for every
+	// dashboard built directly via newDashboard, as every test in this
+	// package does) — see reloadBoard's own doc comment.
+	reload func() (state.Snapshot, error)
 
 	// log is the small panel under the main one, toggled with @ — see
 	// logpanel.go's own doc comment on why it exists instead of streaming
@@ -198,8 +226,23 @@ type dashboard struct {
 const (
 	pageBoard      = "board"
 	pageHelp       = "help"
+	pagePalette    = "palette"
 	logPanelHeight = 6
 	logCapacity    = 500
+
+	// paletteWidth is the overlay's own fixed column budget, clamped down by
+	// refreshPalette on a narrower terminal — wide enough to show a label
+	// and its keys on one line without wrapping (this package renders no
+	// wrapped TextView anywhere), narrow enough that the board is still
+	// visible around it, which is the one thing that makes this a centered
+	// overlay rather than help's own full-screen replace.
+	paletteWidth = 56
+	// paletteMaxRows bounds how many filtered entries are drawn at once,
+	// clamped down further by the terminal's own height the same way
+	// paletteWidth is — list's own clamp (panel_list.go) scrolls the
+	// cursor through whatever does not fit, the same windowing every side
+	// panel already relies on.
+	paletteMaxRows = 12
 )
 
 func newDashboard(snap state.Snapshot) *dashboard {
@@ -242,6 +285,25 @@ func newDashboard(snap state.Snapshot) *dashboard {
 	d.helpView = newPanelView()
 	d.help = newHelpScreen(d.closeHelp, d.scrollHelp)
 
+	// The palette overlay: a bordered box (paletteView) fixed-sized and
+	// centered by two nested Flexes, each a proportional spacer on either
+	// side of the one fixed-size real item — tview's own standard recipe
+	// for a centered modal, confirmed against its own Flex.Draw (a nil
+	// item consumes space but draws nothing) rather than assumed. The exact
+	// fixed sizes are placeholders here; refreshPalette sets the real ones
+	// every frame once it knows how many entries are actually showing and
+	// how much room the current terminal has (redraw's own ResizeItem
+	// idiom, already used for d.logView below).
+	d.paletteView = newPanelView()
+	d.paletteRow = tview.NewFlex().SetDirection(tview.FlexRow).
+		AddItem(nil, 0, 1, false).
+		AddItem(d.paletteView, 0, 1, true).
+		AddItem(nil, 0, 1, false)
+	d.paletteCol = tview.NewFlex().SetDirection(tview.FlexColumn).
+		AddItem(nil, 0, 1, false).
+		AddItem(d.paletteRow, 0, 1, true).
+		AddItem(nil, 0, 1, false)
+
 	d.sideFlex = tview.NewFlex().SetDirection(tview.FlexRow)
 	d.panelsFlex = tview.NewFlex().SetDirection(tview.FlexColumn)
 	d.root = tview.NewFlex().SetDirection(tview.FlexRow).
@@ -255,7 +317,8 @@ func newDashboard(snap state.Snapshot) *dashboard {
 
 	d.pages = tview.NewPages().
 		AddPage(pageBoard, d.root, true, true).
-		AddPage(pageHelp, d.helpView, true, false)
+		AddPage(pageHelp, d.helpView, true, false).
+		AddPage(pagePalette, d.paletteCol, true, false)
 
 	return d
 }
@@ -421,8 +484,91 @@ func (d *dashboard) chromeKeys() BindingSet {
 		// key ? exists to surface — present, real, but not important enough
 		// to spend bottom-bar space on every frame.
 		Binding{Keys: []string{"@"}, Description: "log", Handler: func() error { d.toggleLog(); return nil }},
+		// : is the third layer this task's own brief describes: the bottom
+		// bar advertises a handful of bindings, ? lists everything bound,
+		// and this reaches everything at all — including the actions in
+		// extraKeys() below that were never given a key at all. Not
+		// DisplayOnScreen for the same reason @ is not: real, but not
+		// important enough to spend bottom-bar space on every frame.
+		Binding{Keys: []string{":"}, Description: "command palette", Handler: func() error { d.openPalette(); return nil }},
 	)
 	return bs
+}
+
+// bindingScope names one BindingSet source — the walk both
+// reachability_test.go's own dead-key guard and the command palette need:
+// "what can this board possibly do, everywhere, regardless of what has
+// focus right now." Promoted here, as a *dashboard method rather than left
+// inside reachability_test.go's own declaredKeyOwners, because the palette
+// is a second, production-side consumer of exactly the same walk — see
+// palette.go's own doc comment on why a rule that already lived in two
+// places (reachability_test.go's walk and HelpSections' per-frame "Local"
+// grouping) should not grow a third, independent copy here.
+type bindingScope struct {
+	Name string
+	Set  BindingSet
+}
+
+// allBindingScopes is every BindingSet this package declares except the
+// search/filter prompt's own (which only exists once "/" or Ctrl+S is
+// pressed, and whose three named keys — Backspace, Enter, Esc — are not
+// meaningful as palette entries; reachability_test.go's declaredKeyOwners
+// still collects prompt.Bindings() directly, on its own, for that guard's
+// purposes).
+func (d *dashboard) allBindingScopes() []bindingScope {
+	scopes := []bindingScope{
+		{"GlobalKeys", GlobalKeys},
+		{"chromeKeys", d.chromeKeys()},
+		{"extraKeys", d.extraKeys()},
+	}
+	for _, ctx := range d.layout.Sides() {
+		scopes = append(scopes, bindingScope{ctx.Key() + ".Bindings()", ctx.Bindings()})
+	}
+	scopes = append(scopes, bindingScope{d.main.Key() + ".Bindings()", d.main.Bindings()})
+	return scopes
+}
+
+// extraKeys are real actions reachable only by name, through the command
+// palette — never through a declared key at all. This is deliberately kept
+// separate from chromeKeys() rather than folded into it: refreshHelp feeds
+// chromeKeys() to HelpSections as the "Navigation" section, and the ?
+// screen's own promise is "everything bound" (see chromeKeys' and
+// HelpSections' own doc comments) — a keyless entry belongs only on the
+// escape hatch built for exactly that, not folded silently into a screen
+// whose whole point is showing what key does what.
+func (d *dashboard) extraKeys() BindingSet {
+	return BindingSet{
+		{Description: "reload board", Handler: d.reloadBoard},
+	}
+}
+
+// reloadBoard re-runs loadSnapshot and replaces the live snapshot in
+// place — the one real, useful action this board has that genuinely has no
+// key: loadSnapshot's own doc comment already flags that Run's snapshot is
+// a provisional one-shot load with no refresh loop yet, so nothing else in
+// this package can currently pick up a change on disk without restarting
+// the whole board. It is not worth a dedicated key (a full rescan is not
+// needed often enough to spend bottom-bar or ? space on) but it is also not
+// worth being unreachable — which is exactly the case the command palette
+// exists to cover, and the case this task's own verification asks to be
+// checked against the real board.
+//
+// Nil-guarded the same way every annots/undo-touching Handler in this file
+// already is: d.reload is only assigned by Run (see its own wiring), so a
+// dashboard built directly via newDashboard, as every test in this package
+// does unless it sets d.reload itself, leaves this a safe no-op.
+func (d *dashboard) reloadBoard() error {
+	if d.reload == nil {
+		return nil
+	}
+	snap, err := d.reload()
+	if err != nil {
+		d.log.Add("scan", fmt.Sprintf("reload failed: %v", err))
+		return err
+	}
+	d.snap = snap
+	d.log.Add("scan", fmt.Sprintf("reloaded %d project(s), %d session(s)", len(snap.Rows), len(snap.Sessions)))
+	return nil
 }
 
 // searchTarget is implemented by every side panel (via the shared *list
@@ -780,6 +926,110 @@ func (d *dashboard) closeHelp() {
 	d.pages.HidePage(pageHelp)
 }
 
+// openPalette is ":": build this frame's full action list from every scope
+// allBindingScopes walks, hand *palette itself (not the *prompt it composes
+// internally — see palette.go's own doc comment) modal focus, and show the
+// overlay page on top of the board.
+//
+// Guarded by d.layout.Modal() != nil so ":" pressed while the search/filter
+// prompt or the help screen is already open does nothing rather than
+// silently stealing modal focus out from under it — startSearch and
+// startFilter get the equivalent protection incidentally, via their own
+// Focused().(searchTarget) type assertion failing while help or the prompt
+// itself has focus; openPalette needs nothing from Focused() at all, so
+// without an explicit check here it would have no such protection.
+func (d *dashboard) openPalette() {
+	if d.layout.Modal() != nil {
+		return
+	}
+
+	sets := make([]BindingSet, 0, len(d.layout.Sides())+3)
+	for _, scope := range d.allBindingScopes() {
+		set := scope.Set
+		if scope.Name == "GlobalKeys" {
+			set = d.withQuitHandler(set)
+		}
+		sets = append(sets, set)
+	}
+	entries := runnablePaletteEntries(PaletteEntries(sets...))
+
+	d.palette = newPalette(entries, d.runPaletteEntry, d.closePalette)
+	d.layout.SetModal(d.palette)
+	d.pages.ShowPage(pagePalette)
+}
+
+// closePalette is the reverse: release modal focus and hide the overlay
+// page, the same two-part mechanism closeHelp already uses for help.
+func (d *dashboard) closePalette() {
+	d.layout.ClearModal()
+	d.pages.HidePage(pagePalette)
+	d.palette = nil
+}
+
+// runPaletteEntry is what Enter inside the palette actually does: close the
+// overlay first, then run the entry's Handler. Close-then-run, never the
+// reverse — an entry whose own Handler opens another modal (e.g. "search")
+// must land with that modal still active once this returns, and closing
+// afterward would immediately tear it back down again via the same
+// d.layout.ClearModal() closePalette itself calls.
+func (d *dashboard) runPaletteEntry(e PaletteEntry) {
+	d.closePalette()
+	if e.Handler == nil {
+		return
+	}
+	if err := e.Handler(); err != nil {
+		d.log.Add("palette", fmt.Sprintf("%s failed: %v", e.Label, err))
+		return
+	}
+	d.log.Add("palette", fmt.Sprintf("ran %q", e.Label))
+}
+
+// runnablePaletteEntries drops every entry whose Handler is nil: the four
+// side panels each declare "down"/"up" with Handler left nil on purpose
+// (see moveFocused's own doc comment — real key routing reaches them
+// through handleKey's mover fallback, never by calling Handler directly),
+// and the palette has no focused-panel context to move a cursor on, so
+// running one of these here could only ever close the overlay and do
+// nothing else. PaletteEntries itself must not filter these — it is fed
+// fixtures with nil Handler by its own test (palette_test.go) that still
+// expect them counted — so this runs only here, once, over the flattened
+// result the real board actually shows.
+func runnablePaletteEntries(entries []PaletteEntry) []PaletteEntry {
+	out := make([]PaletteEntry, 0, len(entries))
+	for _, e := range entries {
+		if e.Handler != nil {
+			out = append(out, e)
+		}
+	}
+	return out
+}
+
+// withQuitHandler returns a copy of GlobalKeys with a real Handler wired in
+// for whatever handleKey's own GlobalKeys loop leaves nil (see
+// context.go's own doc comment on "quit": "Handler is left nil: wiring it
+// needs the *tview.Application to stop, which this package does not
+// construct yet" — by the time app.go exists, it does). That loop stops the
+// application directly rather than by calling Binding.Handler at all, so
+// runnablePaletteEntries' own filter would otherwise drop "quit" from the
+// palette entirely — the one GlobalKeys entry a user is genuinely likely to
+// try running by name. Copies rather than mutates: GlobalKeys is a shared
+// package-level var every other file and test in this package also reads.
+func (d *dashboard) withQuitHandler(set BindingSet) BindingSet {
+	out := make(BindingSet, len(set))
+	copy(out, set)
+	for i := range out {
+		if out[i].Handler == nil {
+			out[i].Handler = func() error {
+				if d.app != nil {
+					d.app.Stop()
+				}
+				return nil
+			}
+		}
+	}
+	return out
+}
+
 // scrollHelp is helpScreen's own MoveDown/MoveUp, reached through
 // moveFocused's mover fallback exactly the way every list panel's j/k
 // already is. It only adjusts the offset; refreshHelp clamps it once the
@@ -824,6 +1074,84 @@ func (d *dashboard) refreshHelp(outerW, outerH int) {
 	d.helpView.SetTitle("Keybindings  (Esc/?/q close, j/k scroll)")
 	d.helpView.SetText(strings.Join(lines, "\n"))
 	d.helpView.ScrollTo(d.helpScroll, 0)
+}
+
+// refreshPalette fills d.paletteView for one frame and sizes the two
+// Flexes that center it: paletteRow's own fixed height to exactly the
+// content about to be drawn (query line plus however many filtered entries
+// fit), paletteCol's fixed width to paletteWidth, both clamped down for a
+// narrow or short terminal. Runs from redraw, the same before-draw timing
+// refreshHelp already relies on — before tview's own Flex.Draw walks these
+// two Flexes and actually applies the sizes ResizeItem just set (see
+// app.go's own redraw doc comment on why totalW/totalH are read off
+// d.pages rather than d.root).
+//
+// list.clamp (panel_list.go) does the cursor/scroll bookkeeping — the same
+// "adjust freely, clamp at render time" call every side panel's own Render
+// already makes — via the list palette itself embeds (see palette.go).
+func (d *dashboard) refreshPalette(totalW, totalH int) {
+	p := d.palette
+	if p == nil {
+		return
+	}
+
+	width := paletteWidth
+	if avail := totalW - 4; width > avail {
+		width = avail
+	}
+	if width < 12 {
+		width = 12
+	}
+	innerW := width - 2
+	if innerW < 0 {
+		innerW = 0
+	}
+
+	maxRows := paletteMaxRows
+	if avail := totalH - 6; maxRows > avail {
+		maxRows = avail
+	}
+	if maxRows < 1 {
+		maxRows = 1
+	}
+	p.clamp(len(p.filtered), maxRows)
+
+	lines := make([]string, 0, maxRows+1)
+	lines = append(lines, render.Pad(p.query.Line(), innerW))
+	if len(p.filtered) == 0 {
+		lines = append(lines, render.Pad("  no matches", innerW))
+	} else {
+		end := p.top + maxRows
+		if end > len(p.filtered) {
+			end = len(p.filtered)
+		}
+		for i := p.top; i < end; i++ {
+			e := p.filtered[i]
+			marker := "  "
+			if i == p.cursor {
+				marker = "> "
+			}
+			line := marker + e.Label
+			if len(e.Keys) > 0 {
+				line += "  (" + strings.Join(e.Keys, "/") + ")"
+			}
+			lines = append(lines, render.Pad(line, innerW))
+		}
+	}
+
+	height := len(lines) + 2
+	if avail := totalH - 2; height > avail {
+		height = avail
+	}
+	if height < 3 {
+		height = 3
+	}
+
+	d.paletteRow.ResizeItem(d.paletteView, height, 0)
+	d.paletteCol.ResizeItem(d.paletteRow, width, 0)
+
+	d.paletteView.SetTitle(p.Title())
+	d.paletteView.SetText(strings.Join(lines, "\n"))
 }
 
 // toggleLog is "@": show or hide the command log panel. Unlike help it is
@@ -889,6 +1217,10 @@ func (d *dashboard) redraw(tcell.Screen) bool {
 
 	if d.helpOpen {
 		d.refreshHelp(totalW, totalH)
+	}
+
+	if d.palette != nil {
+		d.refreshPalette(totalW, totalH)
 	}
 
 	panelsHeight := totalH - 1 - logHeight // the status bar's own fixed row, and the log panel's when open
