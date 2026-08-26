@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"path/filepath"
+	"sort"
 	"time"
 
 	"github.com/4ltena/projstat/internal/board"
@@ -232,10 +233,13 @@ func buildHealthReport(projects []model.Project, sessions map[string][]session.S
 	// state.Snapshot.Active() always excludes Dormant, Unknown, and done —
 	// it has no -all equivalent, since that flag belongs to this command's
 	// rendering, not to what the board considers "active". -all falls back to
-	// every row, in the same board order Active() would otherwise start from.
+	// every row, sorted the same way Active() and Attention() are: raw
+	// board-insertion order here would be the only view on the whole command
+	// not ranked by severity and recency.
 	activeRows := snap.Active()
 	if all {
-		activeRows = snap.Rows
+		activeRows = append([]state.Row(nil), snap.Rows...)
+		sortAllRows(activeRows)
 	}
 	var active []activeRow
 	for _, r := range activeRows {
@@ -263,6 +267,44 @@ func buildHealthReport(projects []model.Project, sessions map[string][]session.S
 		Attention: attention,
 		Active:    active,
 		Coverage:  coverage,
+	}
+}
+
+// sortAllRows orders rows the way state.Snapshot.Attention and .Active both
+// already do: pinned first, then explicit priority, then health severity,
+// then most recently touched. It duplicates state's unexported sortRows
+// rather than exporting it, since this command is the only -all caller and
+// state's production code is out of scope for this change.
+func sortAllRows(rows []state.Row) {
+	sort.SliceStable(rows, func(i, j int) bool {
+		a, b := rows[i], rows[j]
+		if a.Annotation.Pinned != b.Annotation.Pinned {
+			return a.Annotation.Pinned
+		}
+		if a.Annotation.Priority != b.Annotation.Priority {
+			return a.Annotation.Priority > b.Annotation.Priority
+		}
+		if a.Health.Level != b.Health.Level {
+			return healthSeverity(a.Health.Level) > healthSeverity(b.Health.Level)
+		}
+		return a.Signals.LastActivityUnix > b.Signals.LastActivityUnix
+	})
+}
+
+// healthSeverity mirrors state's unexported severity ranking: OffTrack is
+// the most severe, Dormant the least.
+func healthSeverity(l health.Level) int {
+	switch l {
+	case health.OffTrack:
+		return 4
+	case health.AtRisk:
+		return 3
+	case health.Unknown:
+		return 2
+	case health.OnTrack:
+		return 1
+	default: // Dormant
+		return 0
 	}
 }
 
