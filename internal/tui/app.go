@@ -115,7 +115,48 @@ type dashboard struct {
 	// while the user is actively typing into it — see startSearch,
 	// startFilter, and prompt.go's own doc comment.
 	prompt *prompt
+
+	// pages holds the board (always visible) and the ? screen (shown only
+	// while helpOpen) as two overlapping full-screen layers — see
+	// openHelp/closeHelp and redraw's own doc comment on why totalW/totalH
+	// are read off pages rather than off root.
+	pages    *tview.Pages
+	helpView *tview.TextView
+	help     *helpScreen
+	helpOpen bool
+	// helpScroll is the help screen's own scroll offset in lines, clamped in
+	// refreshHelp once the real line count for the current frame is known —
+	// the same "adjust freely, clamp at render time" idiom list.clamp
+	// (panel_list.go) already uses for the four side panels' cursors.
+	helpScroll int
+
+	// log is the small panel under the main one, toggled with @ — see
+	// logpanel.go's own doc comment on why it exists instead of streaming
+	// subprocesses the way lazygit does.
+	log        *Log
+	logView    *tview.TextView
+	logVisible bool
 }
+
+// pageBoard and pageHelp name the two layers of d.pages.
+//
+// logPanelHeight is the log panel's total outer height (border included),
+// per the task brief: "@ はメインパネルの下に高さ6のTextViewを出し入れする" — a fixed
+// 6 rows, not proportional, so toggling it never reflows the side panels'
+// own row math beyond a constant subtraction.
+//
+// logCapacity bounds the log's memory rather than its display: a board left
+// running for a week must not grow this forever (see logpanel.go's own doc
+// comment), while still keeping enough history that scrolling back is
+// meaningful. It is deliberately larger than any terminal's visible rows —
+// display-time truncation to what fits is refreshLog's job, not Log's own
+// (see Log.Lines's doc comment: "renders oldest first", the whole buffer).
+const (
+	pageBoard      = "board"
+	pageHelp       = "help"
+	logPanelHeight = 6
+	logCapacity    = 500
+)
 
 func newDashboard(snap state.Snapshot) *dashboard {
 	d := &dashboard{snap: snap, mode: ScreenNormal}
@@ -139,11 +180,34 @@ func newDashboard(snap state.Snapshot) *dashboard {
 	d.statusView.SetDynamicColors(false)
 	d.statusView.SetWrap(false)
 
+	d.log = NewLog(logCapacity)
+	// The one "a snapshot was built" event that honestly exists yet: Run
+	// loads the board once and has no live refresh loop of its own to log
+	// from repeatedly (see loadSnapshot's own doc comment — a later task's
+	// Feed replaces it with one that does). search and filter being applied
+	// (see startSearch/startFilter below) are the other two real sources at
+	// this stage; nothing else in this package yet does anything a cmux
+	// call, a session transition, or an annotation edit could honestly log.
+	d.log.Add("scan", fmt.Sprintf("loaded %d project(s), %d session(s)", len(snap.Rows), len(snap.Sessions)))
+	d.logView = newPanelView()
+
+	d.helpView = newPanelView()
+	d.help = newHelpScreen(d.closeHelp, d.scrollHelp)
+
 	d.sideFlex = tview.NewFlex().SetDirection(tview.FlexRow)
 	d.panelsFlex = tview.NewFlex().SetDirection(tview.FlexColumn)
 	d.root = tview.NewFlex().SetDirection(tview.FlexRow).
 		AddItem(d.panelsFlex, 0, 1, true).
+		// Fixed size starts at 0 (hidden); redraw's own ResizeItem call
+		// grows it to logPanelHeight while logVisible, and back to 0 when
+		// not — see redraw's doc comment on why this uses ResizeItem rather
+		// than Clear()+rebuild the way panelsFlex/sideFlex do every frame.
+		AddItem(d.logView, 0, 0, false).
 		AddItem(d.statusView, 1, 0, false)
+
+	d.pages = tview.NewPages().
+		AddPage(pageBoard, d.root, true, true).
+		AddPage(pageHelp, d.helpView, true, false)
 
 	return d
 }
@@ -167,7 +231,7 @@ func (d *dashboard) wire(app *tview.Application) {
 	d.app = app
 	app.SetInputCapture(d.handleKey)
 	app.SetBeforeDrawFunc(d.redraw)
-	app.SetRoot(d.root, true)
+	app.SetRoot(d.pages, true)
 }
 
 // handleKey is the whole key-routing policy, in one place, in priority
@@ -281,6 +345,17 @@ func (d *dashboard) chromeKeys() BindingSet {
 		Binding{Keys: []string{"_"}, Description: "shrink", Handler: func() error { d.mode = d.mode.Prev(); return nil }},
 		Binding{Keys: []string{"/"}, Description: "search", DisplayOnScreen: true, Handler: func() error { d.startSearch(); return nil }},
 		Binding{Keys: []string{"Ctrl+S"}, Description: "filter", DisplayOnScreen: true, Handler: func() error { d.startFilter(); return nil }},
+		// ? is the escape hatch this file's own doc comment describes:
+		// DisplayOnScreen so the bottom bar can point at it once something
+		// feeds chromeKeys() into StatusBar (see footerText — it does not
+		// yet, a pre-existing gap this task does not widen its scope to
+		// fix); regardless, HelpSections' own "Navigation" section lists it
+		// unconditionally, the same way it lists every chrome key here.
+		Binding{Keys: []string{"?"}, Description: "keybindings", DisplayOnScreen: true, Handler: func() error { d.toggleHelp(); return nil }},
+		// @ is deliberately not DisplayOnScreen: it is exactly the kind of
+		// key ? exists to surface — present, real, but not important enough
+		// to spend bottom-bar space on every frame.
+		Binding{Keys: []string{"@"}, Description: "log", Handler: func() error { d.toggleLog(); return nil }},
 	)
 	return bs
 }
@@ -312,6 +387,7 @@ func (d *dashboard) startSearch() {
 		target.setSearching(NewSearch(term, target.SearchRows()), false)
 	}, func(term string) {
 		target.setSearching(NewSearch(term, target.SearchRows()), true)
+		d.log.Add("search", fmt.Sprintf("%q on %s", term, target.Key()))
 		d.layout.ClearModal()
 		d.prompt = nil
 	}, func() {
@@ -331,6 +407,11 @@ func (d *dashboard) startSearch() {
 func (d *dashboard) startFilter() {
 	d.prompt = newPrompt("filter: ", nil, func(term string) {
 		d.projects.filter = term
+		if term == "" {
+			d.log.Add("filter", "cleared")
+		} else {
+			d.log.Add("filter", fmt.Sprintf("%q on projects", term))
+		}
 		d.layout.ClearModal()
 		d.prompt = nil
 	}, func() {
@@ -361,17 +442,152 @@ func (d *dashboard) moveFocused(name string) {
 	}
 }
 
+// toggleHelp is "?" outside the help screen itself: open it if it is
+// closed, close it if it is open — the same single-key toggle "@" uses for
+// the log panel below.
+func (d *dashboard) toggleHelp() {
+	if d.helpOpen {
+		d.closeHelp()
+		return
+	}
+	d.openHelp()
+}
+
+// openHelp gives d.help Layout's modal focus (see Layout.SetModal's own doc
+// comment: "takes focus ahead of sides/main entirely") and shows the help
+// page on top of the board — the same two-part mechanism startSearch/
+// startFilter already use for the "/" and Ctrl+S prompt, except this one
+// also needs the *visual* overlay Pages provides, since unlike the prompt
+// (drawn inline in the footer — see prompt.go) the help screen genuinely
+// covers the whole terminal.
+func (d *dashboard) openHelp() {
+	d.helpOpen = true
+	d.helpScroll = 0
+	d.layout.SetModal(d.help)
+	d.pages.ShowPage(pageHelp)
+}
+
+// closeHelp is the reverse: release modal focus back to whatever side or
+// main panel had it (Layout.ClearModal's own doc comment) and hide the help
+// page so the board underneath shows through again.
+func (d *dashboard) closeHelp() {
+	d.helpOpen = false
+	d.layout.ClearModal()
+	d.pages.HidePage(pageHelp)
+}
+
+// scrollHelp is helpScreen's own MoveDown/MoveUp, reached through
+// moveFocused's mover fallback exactly the way every list panel's j/k
+// already is. It only adjusts the offset; refreshHelp clamps it once the
+// real line count for the current frame is known (list.clamp's own idiom).
+func (d *dashboard) scrollHelp(delta int) {
+	d.helpScroll += delta
+	if d.helpScroll < 0 {
+		d.helpScroll = 0
+	}
+}
+
+// refreshHelp fills d.helpView for one frame: every declared binding,
+// grouped by HelpSections into Local (the panel help was opened over —
+// Layout.Underlying, not Focused, so this stays correct even though the
+// help screen itself now holds Focused()), Global (GlobalKeys), and
+// Navigation (chromeKeys() — the exact enumeration Task 15's reachability
+// test already walks; see this task's own report for why that was reused
+// as-is rather than re-derived here).
+//
+// outerW/outerH are the full pages rect: the help screen is a genuine
+// full-screen overlay, borders included, not sized like a side panel.
+func (d *dashboard) refreshHelp(outerW, outerH int) {
+	innerW, innerH := outerW-2, outerH-2
+	if innerW < 0 {
+		innerW = 0
+	}
+	if innerH < 0 {
+		innerH = 0
+	}
+
+	sections := HelpSections(d.layout.Underlying().Bindings(), GlobalKeys, d.chromeKeys())
+	lines := helpLines(sections, innerW)
+
+	maxScroll := len(lines) - innerH
+	if maxScroll < 0 {
+		maxScroll = 0
+	}
+	if d.helpScroll > maxScroll {
+		d.helpScroll = maxScroll
+	}
+
+	d.helpView.SetTitle("Keybindings  (Esc/?/q close, j/k scroll)")
+	d.helpView.SetText(strings.Join(lines, "\n"))
+	d.helpView.ScrollTo(d.helpScroll, 0)
+}
+
+// toggleLog is "@": show or hide the command log panel. Unlike help it is
+// not modal — it carries no Bindings() of its own and never takes focus, so
+// whatever panel is focused keeps acting on every key exactly as before.
+func (d *dashboard) toggleLog() {
+	d.logVisible = !d.logVisible
+}
+
+// refreshLog fills d.logView for one frame, only while logVisible (redraw's
+// own caller already guards this — see its logHeight computation): the most
+// recent entries that fit the panel's inner height, oldest of those first,
+// matching Log.Lines' own "oldest first" contract and Add's own doc comment
+// ("the newest entry should be last" — logpanel_test.go).
+func (d *dashboard) refreshLog(outerW int) {
+	innerW := outerW - 2
+	if innerW < 0 {
+		innerW = 0
+	}
+	innerH := logPanelHeight - 2
+	if innerH < 0 {
+		innerH = 0
+	}
+
+	lines := d.log.Lines(innerW)
+	if len(lines) > innerH {
+		lines = lines[len(lines)-innerH:]
+	}
+
+	d.logView.SetTitle("Log")
+	d.logView.SetText(strings.Join(lines, "\n"))
+}
+
 // redraw is the one place a frame gets built: it runs as tview's
 // before-draw hook, after the root primitive already has this cycle's real
 // screen rect (see Application.draw) and before anything is actually drawn
 // — the correct, and only reliably testable, place to size and fill every
 // panel for both a live terminal and a tcell.SimulationScreen in a test.
+//
+// It reads that size off d.pages, not d.root: d.pages is the actual
+// Application root now (see wire), and tview.Pages only assigns a child
+// page's own Rect during its own Draw() — which runs after this before-draw
+// callback, not before it (see pages.go's Draw: "if page.Resize { ...
+// page.Item.SetRect(...) }"). d.pages' own Rect, by contrast, is set
+// synchronously by Application.draw() itself before this callback ever runs
+// (root.SetRect(0, 0, width, height), root here being a.root == d.pages) —
+// the same guarantee d.root.GetRect() used to provide directly, before
+// Pages sat between it and the Application. Reading d.root's own Rect here
+// instead would be one frame stale (or zero, on the very first frame ever
+// drawn), corrupting every width this function computes.
 func (d *dashboard) redraw(tcell.Screen) bool {
-	_, _, totalW, totalH := d.root.GetRect()
+	_, _, totalW, totalH := d.pages.GetRect()
 	if totalW <= 0 || totalH <= 0 {
 		return false
 	}
-	panelsHeight := totalH - 1 // the status bar's own fixed row
+
+	logHeight := 0
+	if d.logVisible {
+		logHeight = logPanelHeight
+		d.refreshLog(totalW)
+	}
+	d.root.ResizeItem(d.logView, logHeight, 0)
+
+	if d.helpOpen {
+		d.refreshHelp(totalW, totalH)
+	}
+
+	panelsHeight := totalH - 1 - logHeight // the status bar's own fixed row, and the log panel's when open
 	if panelsHeight < 0 {
 		panelsHeight = 0
 	}
