@@ -12,6 +12,11 @@ const now = int64(1787000000) // fixed clock; every case is relative to this
 
 func day(n int64) int64 { return now - n*86400 }
 
+// daysOf converts a threshold expressed in seconds to whole days, so a test
+// case can state its margin relative to the named constant it is probing
+// instead of repeating (or silently drifting from) a literal day count.
+func daysOf(seconds int64) int64 { return seconds / 86400 }
+
 func TestDerive(t *testing.T) {
 	cases := []struct {
 		name string
@@ -27,7 +32,8 @@ func TestDerive(t *testing.T) {
 			name: "parked on main with nothing in flight is dormant",
 			in: Input{Signals: model.Signals{
 				IsGitRepo: true, Branch: "main", HasUpstream: true,
-				LastActivityUnix: day(60), CommitCount: 9,
+				// 3x InFlightSeconds: well past the in-flight window.
+				LastActivityUnix: day(daysOf(InFlightSeconds) * 3), CommitCount: 9,
 			}},
 			want: Dormant,
 		},
@@ -35,7 +41,9 @@ func TestDerive(t *testing.T) {
 			name: "dirty on main after a year is still dormant",
 			in: Input{Signals: model.Signals{
 				IsGitRepo: true, Branch: "main", Dirty: true, HasUpstream: true,
-				LastActivityUnix: day(400), CommitCount: 9,
+				// ~19x InFlightSeconds (roughly a year): dirtiness alone never
+				// overrides "parked" once idle clears the in-flight window.
+				LastActivityUnix: day(daysOf(InFlightSeconds) * 19), CommitCount: 9,
 			}},
 			want: Dormant,
 		},
@@ -52,7 +60,9 @@ func TestDerive(t *testing.T) {
 			in: Input{
 				Signals: model.Signals{
 					IsGitRepo: true, Branch: "feat/console", OnFeatureBranch: true,
-					HasUpstream: true, Ahead: 1, LastActivityUnix: day(37),
+					HasUpstream: true, Ahead: 1,
+					// ReviewStalledSeconds + 7 days: past the threshold, not just at it.
+					LastActivityUnix: day(daysOf(ReviewStalledSeconds) + 7),
 				},
 				SubStage: classify.SubReview,
 			},
@@ -67,10 +77,25 @@ func TestDerive(t *testing.T) {
 			want: OffTrack,
 		},
 		{
-			name: "never pushed with real history is off track",
+			name: "never pushed with real history but recent is at risk",
 			in: Input{Signals: model.Signals{
 				IsGitRepo: true, Branch: "main", HasUpstream: false,
-				CommitCount: 40, LastActivityUnix: day(3),
+				CommitCount: 40, LastActivityUnix: day(5),
+			}},
+			want: AtRisk,
+		},
+		{
+			name: "never pushed with real history and idle a month is off track",
+			in: Input{Signals: model.Signals{
+				// A feature branch (not main/master), matching the real-world
+				// case this rule targets: idle alone would park a project past
+				// InFlightSeconds, but OnFeatureBranch keeps it in flight so
+				// the never-pushed staleness is reachable and is the finding.
+				IsGitRepo: true, Branch: "feat/x", OnFeatureBranch: true, HasUpstream: false,
+				CommitCount: 40,
+				// NeverPushedStaleSeconds + 15 days: the missing push has become
+				// the finding, not just work in progress.
+				LastActivityUnix: day(daysOf(NeverPushedStaleSeconds) + 15),
 			}},
 			want: OffTrack,
 		},
@@ -86,7 +111,9 @@ func TestDerive(t *testing.T) {
 			name: "dirty feature branch untouched for two weeks is at risk",
 			in: Input{Signals: model.Signals{
 				IsGitRepo: true, Branch: "feat/x", OnFeatureBranch: true, Dirty: true,
-				HasUpstream: true, LastActivityUnix: day(20),
+				HasUpstream: true,
+				// DirtyFeatureStaleSeconds + 6 days: past the threshold.
+				LastActivityUnix: day(daysOf(DirtyFeatureStaleSeconds) + 6),
 			}},
 			want: AtRisk,
 		},
@@ -95,7 +122,11 @@ func TestDerive(t *testing.T) {
 			in: Input{Signals: model.Signals{
 				IsGitRepo: true, Branch: "feat/y", OnFeatureBranch: true,
 				HasUpstream: true, LastActivityUnix: day(2),
-				Doc: model.DocInfo{Source: "docs/superpowers/CURRENT.md", UpdatedUnix: day(30)},
+				Doc: model.DocInfo{
+					Source: "docs/superpowers/CURRENT.md",
+					// DocStaleSeconds + 9 days: the doc is stale, not just aging.
+					UpdatedUnix: day(daysOf(DocStaleSeconds) + 9),
+				},
 			}},
 			want: AtRisk,
 		},
@@ -123,9 +154,12 @@ func TestDerive(t *testing.T) {
 			name: "open tasks keep a project in flight",
 			in: Input{Signals: model.Signals{
 				IsGitRepo: true, Branch: "main", HasUpstream: true,
-				LastActivityUnix: day(90),
+				// 3x InFlightSeconds: idle alone would park this, but the open
+				// tasks below keep it in flight. The same idle also clears
+				// DocStaleSeconds, so the doc-staleness AtRisk rule fires.
+				LastActivityUnix: day(daysOf(InFlightSeconds) * 3),
 				TasksTotal:       9, TasksComplete: 4,
-				Doc: model.DocInfo{Source: "docs/superpowers/CURRENT.md", UpdatedUnix: day(90)},
+				Doc: model.DocInfo{Source: "docs/superpowers/CURRENT.md", UpdatedUnix: day(daysOf(InFlightSeconds) * 3)},
 			}},
 			want: AtRisk,
 		},
@@ -144,7 +178,7 @@ func TestDerive(t *testing.T) {
 func TestDeriveAlwaysExplainsARiskyLevel(t *testing.T) {
 	in := Input{Signals: model.Signals{
 		IsGitRepo: true, Branch: "feat/x", OnFeatureBranch: true, Dirty: true,
-		HasUpstream: true, LastActivityUnix: day(20),
+		HasUpstream: true, LastActivityUnix: day(daysOf(DirtyFeatureStaleSeconds) + 6),
 	}}
 	got := Derive(in, now)
 	if len(got.Reasons) == 0 {

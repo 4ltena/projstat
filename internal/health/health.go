@@ -40,6 +40,12 @@ const (
 	// NeverPushedCommits is how much history a repository may accumulate with
 	// no upstream at all before that is the finding.
 	NeverPushedCommits = 5
+
+	// NeverPushedStaleSeconds is how long a never-pushed branch may sit idle
+	// before the missing push is an emergency rather than work in progress.
+	// It matches ReviewStalledSeconds: both answer "how long may this state
+	// hold before the state itself is the finding".
+	NeverPushedStaleSeconds = 30 * 86400
 )
 
 // Level is the health of one project.
@@ -116,8 +122,11 @@ func Derive(in Input, nowUnix int64) Health {
 	case s.HasUpstream && s.Ahead >= AheadOffTrack:
 		return risky(OffTrack, fmt.Sprintf("%d commits not pushed", s.Ahead))
 
+	case !s.HasUpstream && s.CommitCount >= NeverPushedCommits && idle >= NeverPushedStaleSeconds:
+		return risky(OffTrack, fmt.Sprintf("%s has no upstream and has been idle %d days", s.Branch, idle/86400))
+
 	case !s.HasUpstream && s.CommitCount >= NeverPushedCommits:
-		return risky(OffTrack, fmt.Sprintf("%s has no upstream", s.Branch))
+		return risky(AtRisk, fmt.Sprintf("%s has no upstream", s.Branch))
 
 	case in.SessionStatus == session.Blocked:
 		return risky(AtRisk, "a session is waiting on a human")
