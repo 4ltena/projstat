@@ -33,18 +33,28 @@ func NewProjects() *Projects {
 func (p *Projects) Key() string { return "projects" }
 
 func (p *Projects) Render(s state.Snapshot, w, h int) []string {
+	p.rows = p.rowsFor(s)
+	p.clamp(len(p.rows), h)
+	if len(p.rows) == 0 {
+		return emptyLines("no projects", w, h)
+	}
+	return render.ProjectList(p.window(p.rows, h), w)
+}
+
+// rowsFor is what Render filters and windows, exposed on its own so
+// dashboard.reselectAfterEdit (app.go) can ask "where would this project
+// land right now" without a full Render pass — see rowLister's own doc
+// comment: s.Active()'s own sort (like s.Attention()'s) ranks pinned above
+// priority above recency, so the row under the cursor can move the moment
+// an edit changes either.
+func (p *Projects) rowsFor(s state.Snapshot) []state.Row {
 	var base []state.Row
 	if p.showAll {
 		base = s.Rows
 	} else {
 		base = s.Active()
 	}
-	p.rows = Filter(base, p.filter)
-	p.clamp(len(p.rows), h)
-	if len(p.rows) == 0 {
-		return emptyLines("no projects", w, h)
-	}
-	return render.ProjectList(p.window(p.rows, h), w)
+	return Filter(base, p.filter)
 }
 
 func (p *Projects) Selected() string {

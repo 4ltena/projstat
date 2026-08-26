@@ -15,9 +15,11 @@ import (
 	"github.com/gdamore/tcell/v2"
 	"github.com/rivo/tview"
 
+	"github.com/4ltena/projstat/internal/annot"
 	"github.com/4ltena/projstat/internal/board"
 	"github.com/4ltena/projstat/internal/config"
 	"github.com/4ltena/projstat/internal/eventstore"
+	"github.com/4ltena/projstat/internal/model"
 	"github.com/4ltena/projstat/internal/paths"
 	"github.com/4ltena/projstat/internal/session"
 	"github.com/4ltena/projstat/internal/tui/render"
@@ -30,14 +32,39 @@ type Options struct {
 	NoCmux bool
 }
 
+// undoStackLimit bounds how many annotation edits z/Z can step back and
+// forward through in one session — generous enough that a real editing
+// burst never runs out, small enough that it stays a fixed cost rather than
+// growing for the life of the process (see undo.go's own doc comment: it
+// covers annotation edits, and only those).
+const undoStackLimit = 100
+
 // Run starts the UI and returns when the user quits.
 func Run(opts Options) error {
-	snap, err := loadSnapshot(opts.Root, time.Now().Unix())
+	now := time.Now().Unix()
+
+	home, err := paths.StateHome()
+	if err != nil {
+		return fmt.Errorf("state home: %w", err)
+	}
+	// Open treats every failure to read as an empty store rather than an
+	// error (see annot.Open's own doc comment) — the annotations are a
+	// convenience, and the projects are the point — so this branch is
+	// defensive rather than reachable today.
+	store, err := annot.Open(home)
+	if err != nil {
+		return fmt.Errorf("annotations: %w", err)
+	}
+
+	snap, err := loadSnapshot(opts.Root, store.All(), now)
 	if err != nil {
 		return err
 	}
 
 	d := newDashboard(snap)
+	d.annots = store
+	d.undo = NewUndoStack(undoStackLimit)
+
 	app := tview.NewApplication()
 	d.wire(app)
 	return app.Run()
@@ -46,21 +73,25 @@ func Run(opts Options) error {
 // loadSnapshot reads the board once: config.Inspect, board.Build, and
 // sessions resolved the same way `projstat health` resolves them (see
 // health_cmd.go's sessionsByProject, which this mirrors — that function
-// lives in package main and cannot be imported from here).
+// lives in package main and cannot be imported from here). annots is the
+// operator's own layer on top — see internal/annot's own doc comment — read
+// once from the store by Run and threaded straight through to state.Build.
 //
 // This is a provisional one-shot load. It has no refresh loop and does not
 // follow the server's SSE stream; a later task ("data supply and server
 // combined use" in the plan) replaces it with a Feed that keeps the
 // snapshot current and this function's body should move there rather than
-// grow a second implementation beside it.
-func loadSnapshot(root string, now int64) (state.Snapshot, error) {
+// grow a second implementation beside it. Until then, an annotation edit
+// updates the live Snapshot directly (see setRowAnnotation) rather than
+// re-running this whole load.
+func loadSnapshot(root string, annots map[string]model.Annotation, now int64) (state.Snapshot, error) {
 	cfg, _, err := config.Inspect(filepath.Join(root, "projects.toml"), root)
 	if err != nil {
 		return state.Snapshot{}, fmt.Errorf("config: %w", err)
 	}
 	projects := board.Build(cfg, root, now)
 	sessions := sessionsByProject(root, cfg.Projects, now)
-	return state.Build(projects, sessions, nil, nil, now), nil
+	return state.Build(projects, sessions, nil, annots, now), nil
 }
 
 // sessionsByProject reads the event log, derives every live session, and
@@ -102,6 +133,19 @@ type dashboard struct {
 	tasks     *Tasks
 	main      *Main
 	layout    *Layout
+
+	// annots is the on-disk annotation store: priority, pin, snooze, note —
+	// the operator's own judgement layered over what the scan derived (see
+	// internal/annot's own doc comment). Only Run wires a real one; every
+	// Handler that touches it (bumpPriority, togglePin, startMemo,
+	// startSnooze, applyUndo, applyRedo) guards with a nil check first
+	// rather than assuming it is always set, which is what keeps every
+	// test that builds a dashboard via newDashboard directly (not through
+	// Run) safe without also wiring a store.
+	annots *annot.Store
+	// undo covers annotation edits and nothing else — see undo.go's own
+	// doc comment. Same nil-guard rule as annots.
+	undo *UndoStack
 
 	views      map[string]*tview.TextView
 	mainView   *tview.TextView
@@ -162,6 +206,10 @@ func newDashboard(snap state.Snapshot) *dashboard {
 	d := &dashboard{snap: snap, mode: ScreenNormal}
 
 	d.attention = NewAttention()
+	// onSnooze needs the annotation store, the undo stack, and the command
+	// log, none of which Attention itself has — see panel_attention.go's
+	// own doc comment on the field, and startSnooze below.
+	d.attention.onSnooze = d.startSnooze
 	d.projects = NewProjects()
 	d.sessions = NewSessions()
 	d.tasks = NewTasks()
@@ -343,6 +391,21 @@ func (d *dashboard) chromeKeys() BindingSet {
 		Binding{Keys: []string{"Backtab"}, Description: "prev panel", Handler: func() error { d.layout.Prev(); return nil }},
 		Binding{Keys: []string{"+"}, Description: "expand", Handler: func() error { d.mode = d.mode.Next(); return nil }},
 		Binding{Keys: []string{"_"}, Description: "shrink", Handler: func() error { d.mode = d.mode.Prev(); return nil }},
+		// >, <, p, m, z, Z: annotation edits, reachable from any panel
+		// whose Selected() resolves to a project (see selectedRow). Not
+		// DisplayOnScreen — like @, present and real but not important
+		// enough to spend bottom-bar space on every frame; the ? screen
+		// lists them regardless (HelpSections ignores DisplayOnScreen).
+		Binding{Keys: []string{">"}, Description: "priority up", Handler: func() error { d.bumpPriority(1); return nil }},
+		Binding{Keys: []string{"<"}, Description: "priority down", Handler: func() error { d.bumpPriority(-1); return nil }},
+		Binding{Keys: []string{"p"}, Description: "pin", Handler: func() error { d.togglePin(); return nil }},
+		Binding{Keys: []string{"m"}, Description: "note", Handler: func() error { d.startMemo(); return nil }},
+		// z/Z deliberately never call UndoStack.Push themselves — see
+		// applyUndo/applyRedo's own doc comments and undo.go's: recording
+		// the reversal as a new edit would trap the user in a two-state
+		// loop with no way further back.
+		Binding{Keys: []string{"z"}, Description: "undo", Handler: func() error { d.applyUndo(); return nil }},
+		Binding{Keys: []string{"Z"}, Description: "redo", Handler: func() error { d.applyRedo(); return nil }},
 		Binding{Keys: []string{"/"}, Description: "search", DisplayOnScreen: true, Handler: func() error { d.startSearch(); return nil }},
 		Binding{Keys: []string{"Ctrl+S"}, Description: "filter", DisplayOnScreen: true, Handler: func() error { d.startFilter(); return nil }},
 		// ? is the escape hatch: DisplayOnScreen so footerText's
@@ -421,6 +484,245 @@ func (d *dashboard) startFilter() {
 		d.prompt = nil
 	})
 	d.layout.SetModal(d.prompt)
+}
+
+// selectedRow resolves whichever project the currently focused (or, while a
+// modal prompt has focus, the underlying) panel points at — the same
+// resolution resolveMain and syncTasksProject already perform for the same
+// reason: Sessions.Selected() returns a session's CWD rather than a project
+// path (see its own doc comment), so rowBySessionCWD is tried as a fallback.
+// Returns false when nothing meaningful is selected (an empty board, or the
+// main panel, which reflects rather than selects).
+func (d *dashboard) selectedRow() (state.Row, bool) {
+	selected := d.layout.Underlying().Selected()
+	if selected == "" {
+		return state.Row{}, false
+	}
+	if row, ok := rowByPath(d.snap.Rows, selected); ok {
+		return row, true
+	}
+	return rowBySessionCWD(d.snap.Rows, selected)
+}
+
+// rowLister is implemented by every side panel whose Render walks an
+// ordered, annotation-dependent []state.Row — Attention (rowsFor wraps
+// s.Attention(), whose sort ranks pinned above priority above severity) and
+// Projects (rowsFor wraps s.Active()/s.Rows plus its own filter, sorted the
+// same way minus severity). Sessions is deliberately not one of these: it
+// never sorts by annotation state at all (sortSessions ranks by
+// session.Urgency and recency only), so its cursor never goes stale this
+// way. Tasks is not one either: it tracks a single project via SetProject,
+// not a sorted list, so there is nothing for its cursor to fall behind.
+type rowLister interface {
+	Context
+	rowsFor(state.Snapshot) []state.Row
+	SetCursor(int)
+}
+
+// reselectAfterEdit keeps the currently focused (or, under a modal prompt,
+// underlying) panel's cursor on the same project after an annotation edit
+// that may have just moved it — priority and pin both feed SortRows/
+// SortRowsByRecency, and snooze feeds Attention's own filter. Without this,
+// pressing ">" twice in a row bumps two different projects the instant the
+// first bump promotes its row past the cursor's fixed numeric index: caught
+// driving the real board in tmux (see this task's own report), not by any
+// unit test, the same way the four dead-key bugs elsewhere in this plan
+// were only ever caught by hand.
+//
+// A no-op when the focused panel is not a rowLister (Sessions, Tasks, Main)
+// or when path no longer appears at all (snoozed out of Attention, say) —
+// the cursor is left exactly where clamp would have put it regardless.
+func (d *dashboard) reselectAfterEdit(path string) {
+	if path == "" {
+		return
+	}
+	rl, ok := d.layout.Underlying().(rowLister)
+	if !ok {
+		return
+	}
+	for i, row := range rl.rowsFor(d.snap) {
+		if row.Path == path {
+			rl.SetCursor(i)
+			return
+		}
+	}
+}
+
+// setRowAnnotation updates path's Annotation in the live snapshot in place,
+// so the very next frame's Render (Attention's snooze filter, SortRows'
+// pin/priority ranking) reflects the edit immediately. loadSnapshot's own
+// doc comment already flags why this is necessary: Run's snapshot is a
+// provisional one-shot load with no refresh loop yet, so nothing else would
+// ever pick an annotation edit up.
+func (d *dashboard) setRowAnnotation(path string, a model.Annotation) {
+	for i := range d.snap.Rows {
+		if d.snap.Rows[i].Path == path {
+			d.snap.Rows[i].Annotation = a
+			return
+		}
+	}
+}
+
+// applyAnnotation is the one path every priority/pin/snooze/note edit goes
+// through: persist to the store, record the reversible edit on the undo
+// stack, update the live snapshot, and log it. A no-op (before == after,
+// e.g. > at the priority ceiling) does none of those — nothing changed, so
+// there is nothing to undo and nothing worth a log line.
+//
+// z and Z never call this: they apply a change the undo stack already holds
+// and must not record a second edit for it (see applyUndo/applyRedo).
+func (d *dashboard) applyAnnotation(path string, before, after model.Annotation, verb string) {
+	if before == after {
+		return
+	}
+	if err := d.annots.Set(path, after); err != nil {
+		d.log.Add("annot", fmt.Sprintf("%s failed for %s: %v", verb, path, err))
+		return
+	}
+	d.undo.Push(path, before, after)
+	d.setRowAnnotation(path, after)
+	d.reselectAfterEdit(path)
+	d.log.Add("annot", fmt.Sprintf("%s %s", verb, path))
+}
+
+// bumpPriority is ">" (delta 1) and "<" (delta -1): the selected project's
+// Priority, clamped to [0, 3] per the brief.
+func (d *dashboard) bumpPriority(delta int) {
+	if d.annots == nil {
+		return
+	}
+	row, ok := d.selectedRow()
+	if !ok {
+		return
+	}
+	before := d.annots.Get(row.Path)
+	after := before
+	after.Priority += delta
+	if after.Priority > 3 {
+		after.Priority = 3
+	} else if after.Priority < 0 {
+		after.Priority = 0
+	}
+	d.applyAnnotation(row.Path, before, after, "priority")
+}
+
+// togglePin is "p": flip the selected project's Pinned flag.
+func (d *dashboard) togglePin() {
+	if d.annots == nil {
+		return
+	}
+	row, ok := d.selectedRow()
+	if !ok {
+		return
+	}
+	before := d.annots.Get(row.Path)
+	after := before
+	after.Pinned = !after.Pinned
+	d.applyAnnotation(row.Path, before, after, "pin")
+}
+
+// startMemo is "m": a one-line prompt for the selected project's Note,
+// reusing the same modal prompt mechanism "/" and Ctrl+S already use (see
+// prompt.go and startSearch/startFilter above) rather than building a
+// second text-entry mechanism. Typing "q" while composing lands as a
+// character, not a quit, through the same textInput catch-all in handleKey
+// that already proves this for search and filter.
+func (d *dashboard) startMemo() {
+	if d.annots == nil {
+		return
+	}
+	row, ok := d.selectedRow()
+	if !ok {
+		return
+	}
+	path := row.Path
+	d.prompt = newPrompt("note: ", nil, func(term string) {
+		d.layout.ClearModal()
+		d.prompt = nil
+		before := d.annots.Get(path)
+		after := before
+		after.Note = term
+		d.applyAnnotation(path, before, after, "note")
+	}, func() {
+		d.layout.ClearModal()
+		d.prompt = nil
+	})
+	d.layout.SetModal(d.prompt)
+}
+
+// startSnooze is Attention's own "s" (wired via onSnooze in newDashboard —
+// see panel_attention.go): a small prompt for a day count, applied as
+// SnoozeUntil = now + days*86400. A blank, non-numeric, or negative entry
+// cancels rather than guessing at what was meant.
+func (d *dashboard) startSnooze() {
+	if d.annots == nil {
+		return
+	}
+	row, ok := d.selectedRow()
+	if !ok {
+		return
+	}
+	path := row.Path
+	d.prompt = newPrompt("snooze (days): ", nil, func(term string) {
+		d.layout.ClearModal()
+		d.prompt = nil
+		days, err := strconv.Atoi(strings.TrimSpace(term))
+		if err != nil || days < 0 {
+			d.log.Add("annot", fmt.Sprintf("snooze cancelled: %q is not a non-negative day count", term))
+			return
+		}
+		before := d.annots.Get(path)
+		after := before
+		after.SnoozeUntil = time.Now().Unix() + int64(days)*86400
+		d.applyAnnotation(path, before, after, fmt.Sprintf("snooze %dd", days))
+	}, func() {
+		d.layout.ClearModal()
+		d.prompt = nil
+	})
+	d.layout.SetModal(d.prompt)
+}
+
+// applyUndo is "z": pop the most recent edit off the stack and restore the
+// value it had before that edit. It calls Set directly and never Push —
+// Push would record the reversal itself as a new edit, trapping the user in
+// a two-state loop with no way further back (see undo.go's own doc comment
+// and this task's brief).
+func (d *dashboard) applyUndo() {
+	if d.annots == nil || d.undo == nil {
+		return
+	}
+	c, ok := d.undo.Undo()
+	if !ok {
+		d.log.Add("annot", "nothing to undo")
+		return
+	}
+	if err := d.annots.Set(c.Path, c.Value); err != nil {
+		d.log.Add("annot", fmt.Sprintf("undo failed for %s: %v", c.Path, err))
+		return
+	}
+	d.setRowAnnotation(c.Path, c.Value)
+	d.reselectAfterEdit(c.Path)
+	d.log.Add("annot", fmt.Sprintf("undo %s", c.Path))
+}
+
+// applyRedo is "Z": the mirror of applyUndo — re-apply the value an undo
+// just reversed. Same rule: Set only, never Push.
+func (d *dashboard) applyRedo() {
+	if d.annots == nil || d.undo == nil {
+		return
+	}
+	c, ok := d.undo.Redo()
+	if !ok {
+		d.log.Add("annot", "nothing to redo")
+		return
+	}
+	if err := d.annots.Set(c.Path, c.Value); err != nil {
+		d.log.Add("annot", fmt.Sprintf("redo failed for %s: %v", c.Path, err))
+		return
+	}
+	d.setRowAnnotation(c.Path, c.Value)
+	d.reselectAfterEdit(c.Path)
+	d.log.Add("annot", fmt.Sprintf("redo %s", c.Path))
 }
 
 // moveFocused runs the movement convention every list panel shares (j/k,

@@ -10,6 +10,19 @@ import (
 type Attention struct {
 	list
 	rows []state.Row
+
+	// onSnooze is wired by dashboard's own construction (see app.go's
+	// newDashboard) to the handler that actually asks for a snooze
+	// duration and applies it. Attention itself has no access to the
+	// annotation store, the undo stack, or the command log that handler
+	// needs, so it is handed in as a closure rather than built here — the
+	// same shape newHelpScreen already takes two dashboard methods as
+	// constructor args for the same reason.
+	//
+	// nil-safe: Bindings()' own Handler no-ops when it is unset, which is
+	// exactly the state every test that constructs Attention directly
+	// (NewAttention(), not through newDashboard) leaves it in.
+	onSnooze func()
 }
 
 func NewAttention() *Attention {
@@ -21,13 +34,20 @@ func NewAttention() *Attention {
 func (a *Attention) Key() string { return "attention" }
 
 func (a *Attention) Render(s state.Snapshot, w, h int) []string {
-	a.rows = s.Attention()
+	a.rows = a.rowsFor(s)
 	a.clamp(len(a.rows), h)
 	if len(a.rows) == 0 {
 		return emptyLines("nothing needs attention", w, h)
 	}
 	return render.ProjectList(a.window(a.rows, h), w)
 }
+
+// rowsFor is what Render sorts and windows, exposed on its own so
+// dashboard.reselectAfterEdit (app.go) can ask "where would this project
+// land right now" without a full Render pass — see rowLister's own doc
+// comment on why that matters: s.Attention() re-sorts by priority and pin
+// on every annotation edit, so the row under the cursor can move.
+func (a *Attention) rowsFor(s state.Snapshot) []state.Row { return s.Attention() }
 
 func (a *Attention) Selected() string {
 	if a.cursor < 0 || a.cursor >= len(a.rows) {
@@ -40,7 +60,12 @@ func (a *Attention) Bindings() BindingSet {
 	return a.searchBindings(BindingSet{
 		{Keys: []string{"j", "Down"}, Description: "down"},
 		{Keys: []string{"k", "Up"}, Description: "up"},
-		{Keys: []string{"s"}, Description: "snooze", DisplayOnScreen: true},
+		{Keys: []string{"s"}, Description: "snooze", DisplayOnScreen: true, Handler: func() error {
+			if a.onSnooze != nil {
+				a.onSnooze()
+			}
+			return nil
+		}},
 	})
 }
 
