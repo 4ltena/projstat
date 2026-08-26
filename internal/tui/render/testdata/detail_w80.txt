@@ -1,0 +1,13 @@
+tools/projstat                                                                  
+5 Review · feat/console · 59c · dirty · +3 unpushed                             
+                                                                                
+health: off-track                                                               
+  waiting on a merge decision for 37 days                                       
+                                                                                
+next (docs/superpowers/CURRENT.md)                                              
+  二段階確認と削除結果の実機確認のみ利用者側に残る。                            
+                                                                                
+tasks 4/9                                                                       
+  x 1   PTY lifecycle                                                           
+  > 5   実機確認                                                                
+    6   tab delete UI                                                           

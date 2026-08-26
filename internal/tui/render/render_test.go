@@ -1,0 +1,202 @@
+package render
+
+import (
+	"flag"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/4ltena/projstat/internal/classify"
+	"github.com/4ltena/projstat/internal/health"
+	"github.com/4ltena/projstat/internal/model"
+	"github.com/4ltena/projstat/internal/session"
+	"github.com/4ltena/projstat/internal/tui/state"
+)
+
+func TestSubStageLabelCoversEveryConstant(t *testing.T) {
+	want := map[string]string{
+		classify.SubIdea:   "1 Idea",
+		classify.SubSpec:   "2 Spec",
+		classify.SubPlan:   "3 Plan",
+		classify.SubImpl:   "4 Impl",
+		classify.SubReview: "5 Review",
+		classify.SubDone:   "6 Done",
+		classify.SubMaint:  "7 Maint",
+	}
+	for jp, en := range want {
+		if got := SubStageLabel(jp); got != en {
+			t.Errorf("SubStageLabel(%q) = %q, want %q", jp, got, en)
+		}
+	}
+}
+
+func TestSubStageLabelKeepsUnknownValues(t *testing.T) {
+	if got := SubStageLabel("不明（要確認）"); got != "?" {
+		t.Errorf("got %q, want %q", got, "?")
+	}
+}
+
+func TestHealthMarkIsOneColumnWide(t *testing.T) {
+	for _, l := range []health.Level{health.Unknown, health.Dormant, health.OnTrack, health.AtRisk, health.OffTrack} {
+		if got := Width(HealthMark(l)); got != 1 {
+			t.Errorf("HealthMark(%v) has width %d, want 1", l, got)
+		}
+	}
+}
+
+func TestProjectListGolden(t *testing.T) {
+	rows := goldenRows()
+	for _, w := range []int{40, 80} {
+		t.Run(fmt.Sprintf("w%d", w), func(t *testing.T) {
+			got := strings.Join(ProjectList(rows, w), "\n") + "\n"
+			for i, line := range ProjectList(rows, w) {
+				if Width(line) != w {
+					t.Errorf("line %d has width %d, want exactly %d: %q", i, Width(line), w, line)
+				}
+			}
+			golden(t, fmt.Sprintf("projectlist_w%d.txt", w), got)
+		})
+	}
+}
+
+func TestDetailCapsTheNextActionBlock(t *testing.T) {
+	// Real corpus shape: a single next-action line of 415 characters. At 80
+	// columns it wraps to six rows on its own; three of them would bury the
+	// pane.
+	long := strings.Repeat("あ", 200)
+	r := goldenRows()[0]
+	r.Signals.Doc.NextAction = []string{long, long, long}
+
+	rows := Detail(r, 80)
+	n := 0
+	for _, line := range rows {
+		if strings.HasPrefix(line, "  ") && strings.TrimSpace(line) != "" {
+			n++
+		}
+	}
+	if n > MaxNextActionRows {
+		t.Errorf("next-action block rendered %d rows, want at most %d", n, MaxNextActionRows)
+	}
+	joined := strings.Join(rows, "\n")
+	if !strings.Contains(joined, "… more in the document") {
+		t.Error("a truncated block must say it was truncated")
+	}
+}
+
+func TestDetailGolden(t *testing.T) {
+	r := goldenRows()[0]
+	for _, w := range []int{40, 80} {
+		t.Run(fmt.Sprintf("w%d", w), func(t *testing.T) {
+			got := strings.Join(Detail(r, w), "\n") + "\n"
+			golden(t, fmt.Sprintf("detail_w%d.txt", w), got)
+		})
+	}
+}
+
+func TestSessionListGolden(t *testing.T) {
+	const now = int64(1787000000)
+	sessions := []session.Session{
+		{SID: "s1", CWD: "/p/codex/polaris",
+			Status: session.Blocked, BlockedOn: "permission", Since: now - 8000},
+		{SID: "s2", CWD: "/p/school/internships/jigjig/sabera-music-search",
+			Status: session.Running, Since: now - 41},
+	}
+	for _, w := range []int{24, 40} {
+		t.Run(fmt.Sprintf("w%d", w), func(t *testing.T) {
+			for i, line := range SessionList(sessions, now, w) {
+				if Width(line) != w {
+					t.Errorf("line %d width = %d, want %d: %q", i, Width(line), w, line)
+				}
+			}
+			got := strings.Join(SessionList(sessions, now, w), "\n") + "\n"
+			golden(t, fmt.Sprintf("sessionlist_w%d.txt", w), got)
+		})
+	}
+}
+
+func TestTaskListGolden(t *testing.T) {
+	tasks := goldenRows()[0].Signals.Tasks
+	for _, w := range []int{24, 40} {
+		t.Run(fmt.Sprintf("w%d", w), func(t *testing.T) {
+			for i, line := range TaskList(tasks, w) {
+				if Width(line) != w {
+					t.Errorf("line %d width = %d, want %d: %q", i, Width(line), w, line)
+				}
+			}
+			got := strings.Join(TaskList(tasks, w), "\n") + "\n"
+			golden(t, fmt.Sprintf("tasklist_w%d.txt", w), got)
+		})
+	}
+}
+
+// golden compares against testdata, rewriting it when -update is passed.
+func golden(t *testing.T, name, got string) {
+	t.Helper()
+	path := filepath.Join("testdata", name)
+	if *update {
+		if err := os.MkdirAll("testdata", 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(got), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return
+	}
+	want, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("%v (run: go test ./internal/tui/render -update)", err)
+	}
+	if got != string(want) {
+		t.Errorf("golden mismatch for %s\n--- got ---\n%s\n--- want ---\n%s", name, got, want)
+	}
+}
+
+var update = flag.Bool("update", false, "rewrite the golden files")
+
+func goldenRows() []state.Row {
+	const now = int64(1787000000)
+	return []state.Row{
+		{
+			Path: "tools/projstat", Name: "projstat", Category: "tools",
+			Stage: model.StageCoding, SubStage: classify.SubReview,
+			Signals: model.Signals{
+				IsGitRepo: true, Branch: "feat/console", OnFeatureBranch: true,
+				Dirty: true, CommitCount: 59, HasUpstream: true, Ahead: 3,
+				LastActivityUnix: now - 37*86400,
+				TasksTotal:       9, TasksComplete: 4,
+				Doc: model.DocInfo{
+					Source:      "docs/superpowers/CURRENT.md",
+					UpdatedUnix: now - 37*86400,
+					NextAction:  []string{"二段階確認と削除結果の実機確認のみ利用者側に残る。"},
+				},
+				Tasks: []model.Task{
+					{Number: 1, Title: "PTY lifecycle", State: "complete"},
+					{Number: 5, Title: "実機確認", State: "in-progress"},
+					{Number: 6, Title: "tab delete UI", State: "pending"},
+				},
+			},
+			Health: health.Health{
+				Level:   health.OffTrack,
+				Reasons: []string{"waiting on a merge decision for 37 days"},
+			},
+		},
+		{
+			Path: "school/internships/jigjig/sabera-presentation-copilot",
+			Name: "sabera-presentation-copilot", Category: "school",
+			Stage: model.StageCoding, SubStage: classify.SubImpl,
+			Signals: model.Signals{
+				IsGitRepo: true, Branch: "feat/mvp-vertical-slice", OnFeatureBranch: true,
+				Dirty: true, CommitCount: 31, HasUpstream: true, Ahead: 2,
+				LastActivityUnix: now - 3*86400,
+			},
+			Health: health.Health{Level: health.OnTrack},
+		},
+		{
+			Path: "products/ideaflow", Name: "products/ideaflow",
+			Unregistered: true,
+			Health:       health.Health{Level: health.Unknown},
+		},
+	}
+}

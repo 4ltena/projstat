@@ -1,0 +1,3 @@
+x 1   PTY lifecycle                     
+> 5   実機確認                          
+  6   tab delete UI                     
