@@ -116,6 +116,40 @@ func TestMergeIntoEmptySettings(t *testing.T) {
 	}
 }
 
+// TestRegisteredCommandsAfterMerge covers the reader `hooks status` builds
+// on: after Merge, every one of our entries shares the same command string
+// ("projstat hook" here), so RegisteredCommands must dedupe down to exactly
+// one, and it must ignore the foreign entries.
+func TestRegisteredCommandsAfterMerge(t *testing.T) {
+	out, err := Merge([]byte(existing), "projstat")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmds := RegisteredCommands(out)
+	if len(cmds) != 1 {
+		t.Fatalf("RegisteredCommands = %v, want exactly 1 (all 11 entries share one command)", cmds)
+	}
+	if cmds[0] != "projstat hook" {
+		t.Fatalf("RegisteredCommands[0] = %q, want %q", cmds[0], "projstat hook")
+	}
+	for _, c := range cmds {
+		if strings.Contains(c, "guard.sh") || strings.Contains(c, "watchdog.sh") {
+			t.Fatalf("RegisteredCommands leaked a foreign entry: %v", cmds)
+		}
+	}
+}
+
+// TestRegisteredCommandsEmptyWhenNothingInstalled covers the "not installed"
+// state `hooks status` also has to report on.
+func TestRegisteredCommandsEmptyWhenNothingInstalled(t *testing.T) {
+	if cmds := RegisteredCommands([]byte(`{}`)); len(cmds) != 0 {
+		t.Fatalf("RegisteredCommands = %v, want empty for settings with no hooks block", cmds)
+	}
+	if cmds := RegisteredCommands([]byte(existing)); len(cmds) != 0 {
+		t.Fatalf("RegisteredCommands = %v, want empty: %s has only foreign entries", cmds, "existing")
+	}
+}
+
 func mustJSON(t *testing.T, v any) []byte {
 	t.Helper()
 	b, err := json.Marshal(v)

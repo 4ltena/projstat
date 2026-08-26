@@ -11,6 +11,7 @@ package hooksetup
 import (
 	"bytes"
 	"encoding/json"
+	"sort"
 	"strings"
 )
 
@@ -175,6 +176,50 @@ func Installed(b []byte) int {
 		}
 	}
 	return n
+}
+
+// RegisteredCommands returns the distinct "command" string (e.g.
+// "/path/to/projstat hook") of every entry we own across all events, per
+// isOurs/CommandPrefix. The result is deduplicated and sorted: callers
+// reporting on it (see `hooks status`) don't need to reimplement the entry
+// walk, and more than one distinct command back means the registered entries
+// disagree with each other about which binary to run.
+func RegisteredCommands(b []byte) []string {
+	var top map[string]json.RawMessage
+	if err := json.Unmarshal(b, &top); err != nil {
+		return nil
+	}
+	var hooks map[string]json.RawMessage
+	if raw, ok := top["hooks"]; ok {
+		if err := json.Unmarshal(raw, &hooks); err != nil {
+			return nil
+		}
+	}
+	seen := map[string]bool{}
+	var out []string
+	for _, raw := range hooks {
+		var list []json.RawMessage
+		if err := json.Unmarshal(raw, &list); err != nil {
+			continue
+		}
+		for _, e := range list {
+			var p probe
+			if err := json.Unmarshal(e, &p); err != nil {
+				continue
+			}
+			for _, h := range p.Hooks {
+				if !strings.Contains(h.Command, CommandPrefix) {
+					continue
+				}
+				if !seen[h.Command] {
+					seen[h.Command] = true
+					out = append(out, h.Command)
+				}
+			}
+		}
+	}
+	sort.Strings(out)
+	return out
 }
 
 // DesiredJSON renders just our hooks block, for `hooks install --print`.
