@@ -28,15 +28,22 @@ const (
 // which context has focus — the concrete instance of KindGlobal.
 //
 // tcell disables terminal signal generation under raw mode, so Ctrl+C
-// arrives as an ordinary key event ("Ctrl-C" in tcell's own EventKey.Name
-// spelling) rather than SIGINT, and stays unbound unless something binds it
-// explicitly; declaring it here means the wiring added in a later task only
-// has to consult this set rather than having to remember Ctrl+C on its own.
+// arrives as an ordinary key event rather than SIGINT, and stays unbound
+// unless something binds it explicitly; declaring it here means the wiring
+// added in a later task only has to consult this set rather than having to
+// remember Ctrl+C on its own.
+//
+// The key is declared as "Ctrl+C", the spelling tcell's EventKey.Name()
+// actually returns for a real keypress — not "Ctrl-C", the hyphenated form
+// tcell's own internal KeyNames table uses, which Name() rewrites to a plus
+// once ModCtrl is set (see canonicalKey; MatchKey accepts either spelling
+// regardless, but the canonical one is written here so a reader isn't misled
+// by the declaration itself).
 //
 // Handler is left nil: wiring it needs the *tview.Application to stop, which
 // this package does not construct yet.
 var GlobalKeys = BindingSet{
-	{Keys: []string{"q", "Ctrl-C"}, Description: "quit", DisplayOnScreen: true},
+	{Keys: []string{"q", "Ctrl+C"}, Description: "quit", DisplayOnScreen: true},
 }
 
 // Context is one addressable region of the UI: its own state, its own

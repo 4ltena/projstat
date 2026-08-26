@@ -1,6 +1,10 @@
 package tui
 
-import "testing"
+import (
+	"testing"
+
+	"github.com/gdamore/tcell/v2"
+)
 
 func TestDisplayedKeepsOnlyOnScreenBindings(t *testing.T) {
 	set := BindingSet{
@@ -113,16 +117,15 @@ func TestBindingSetAcceptsMultiKeyBinding(t *testing.T) {
 // declare several keys but share only one of them — the collision must still
 // be caught even though most of the keys involved are distinct.
 // TestGlobalKeysCoversQuit guards the two keys that must end the program
-// from anywhere: q, and Ctrl-C (tcell's own EventKey.Name spelling for it —
-// tcell disables terminal signal generation under raw mode, so Ctrl+C
-// arrives as an ordinary key event rather than SIGINT and needs an explicit
-// binding to do anything at all). It must also validate as any other scope
-// does.
+// from anywhere: q, and Ctrl+C (tcell disables terminal signal generation
+// under raw mode, so Ctrl+C arrives as an ordinary key event rather than
+// SIGINT and needs an explicit binding to do anything at all). It must also
+// validate as any other scope does.
 func TestGlobalKeysCoversQuit(t *testing.T) {
 	if err := GlobalKeys.Validate(); err != nil {
 		t.Errorf("GlobalKeys.Validate() = %v, want nil", err)
 	}
-	for _, k := range []string{"q", "Ctrl-C"} {
+	for _, k := range []string{"q", "Ctrl+C"} {
 		found := false
 		for _, b := range GlobalKeys {
 			if MatchKey(b, k) {
@@ -132,6 +135,60 @@ func TestGlobalKeysCoversQuit(t *testing.T) {
 		if !found {
 			t.Errorf("GlobalKeys has no binding for %q", k)
 		}
+	}
+}
+
+// TestGlobalKeysMatchesTcellsRealEventName is the test that would have
+// caught the original bug: it builds a real *tcell.EventKey the exact way
+// tcell's own scanner does for a Ctrl+C keypress — KeyCtrlC with ModCtrl
+// set, which is how it always arrives, never with ModNone — and checks
+// GlobalKeys against EventKey.Name() itself, not against a belief about
+// what that name is. tcell's KeyNames table spells this key "Ctrl-C"
+// (hyphen), but Name() rewrites it to "Ctrl+C" once ModCtrl is set; a
+// binding declared with the table's raw spelling would validate cleanly and
+// then silently never fire.
+func TestGlobalKeysMatchesTcellsRealEventName(t *testing.T) {
+	ev := tcell.NewEventKey(tcell.KeyCtrlC, 0, tcell.ModCtrl)
+	name := ev.Name()
+	found := false
+	for _, b := range GlobalKeys {
+		if MatchKey(b, name) {
+			found = true
+		}
+	}
+	if !found {
+		t.Errorf("GlobalKeys has no binding matching a real Ctrl+C event's Name() = %q", name)
+	}
+}
+
+// TestMatchKeyToleratesTheHyphenSpellingOfCtrlKeys covers the tolerance
+// MatchKey now provides in both directions: tcell's own KeyNames table
+// spells these "Ctrl-C", EventKey.Name() spells them "Ctrl+C" for a real
+// keypress, and a binding or a lookup declared with either one must still
+// match the other. Accepting both costs nothing and survives tcell changing
+// its mind about which spelling is canonical.
+func TestMatchKeyToleratesTheHyphenSpellingOfCtrlKeys(t *testing.T) {
+	plus := Binding{Keys: []string{"Ctrl+C"}}
+	if !MatchKey(plus, "Ctrl-C") {
+		t.Error(`MatchKey({Keys: ["Ctrl+C"]}, "Ctrl-C") = false, want true`)
+	}
+	hyphen := Binding{Keys: []string{"Ctrl-C"}}
+	if !MatchKey(hyphen, "Ctrl+C") {
+		t.Error(`MatchKey({Keys: ["Ctrl-C"]}, "Ctrl+C") = false, want true`)
+	}
+}
+
+// TestBindingSetRejectsSameKeyInDifferentCtrlSpellings guards Validate the
+// same way: two bindings declaring what is really the same key, spelled
+// differently, must still collide rather than validate as distinct and
+// leave a runtime ambiguity behind.
+func TestBindingSetRejectsSameKeyInDifferentCtrlSpellings(t *testing.T) {
+	set := BindingSet{
+		{Keys: []string{"Ctrl+C"}, Description: "quit"},
+		{Keys: []string{"Ctrl-C"}, Description: "cancel"},
+	}
+	if err := set.Validate(); err == nil {
+		t.Error("Ctrl+C and Ctrl-C are the same key and must be an error")
 	}
 }
 
