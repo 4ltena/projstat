@@ -20,6 +20,50 @@ import (
 // enumerates every key declared anywhere in this package, and fails with
 // the offending key and its owner the moment the two sets diverge.
 
+// modifierBits is tcell's own five modifier flags (key.go: "ModShift
+// ModMask = 1 << iota" through ModHyper) — the complete alphabet
+// allModifierCombinations draws its power set from, rather than a
+// hand-picked subset. This is the one piece of reachableKeyNames a human
+// still has to name, and naming all five bits once, here, is what lets the
+// combinations themselves be generated rather than guessed.
+var modifierBits = []tcell.ModMask{tcell.ModShift, tcell.ModAlt, tcell.ModMeta, tcell.ModCtrl, tcell.ModHyper}
+
+// allModifierCombinations is the full power set of tcell's five modifier
+// bits — all 32 combinations, ModNone (no bits set) included — rather than
+// a chosen subset. Two of this plan's four prior dead-key bugs (Ctrl+C's
+// spelling, Shift+Tab's rewrite to bare Backtab) lived exactly in how a
+// modifier changes a key's produced name, so this is the dimension where a
+// hand-picked subset would most defeat the point of this file: any Binding
+// using a modifier combination outside a chosen set would be neither
+// validated nor guaranteed to be caught when broken.
+//
+// Every one of the 32 is genuinely constructible: tcell.NewEventKey has no
+// failure mode over ModMask — it never panics or refuses one — so nothing
+// here needs to be skipped. Several combinations are rewritten by
+// NewEventKey itself rather than kept as given (a bare ModShift on a rune
+// collapses to ModNone — see KeyName's own doc comment in binding.go; two
+// modifiers on a Ctrl-letter still resolve to the same KeyCtrlX constant),
+// which just means two entries in this power set can produce the same
+// reachable name as each other. That is harmless for a set (reachableKeyNames
+// dedupes into a map) and is why this test doesn't need to reason about
+// which combinations "matter" the way the six hand-picked ones used to:
+// every combination executes and contributes whatever name it actually
+// produces, never silently excluded.
+func allModifierCombinations() []tcell.ModMask {
+	n := len(modifierBits)
+	out := make([]tcell.ModMask, 0, 1<<n)
+	for bits := 0; bits < (1 << n); bits++ {
+		var m tcell.ModMask
+		for i, bit := range modifierBits {
+			if bits&(1<<i) != 0 {
+				m |= bit
+			}
+		}
+		out = append(out, m)
+	}
+	return out
+}
+
 // reachableKeyNames is every canonical key name a real *tcell.EventKey can
 // produce, as this package's own KeyName renders it. It is built only
 // through tcell.NewEventKey — the one public constructor, which performs
@@ -31,29 +75,20 @@ import (
 // or a doc comment in isolation, which is exactly how each prior instance
 // of this bug survived unnoticed.
 //
-// It walks two sources:
+// It walks two sources, each across every one of allModifierCombinations'
+// 32 modifier combinations, not a chosen subset:
 //
 //  1. Every entry in tcell.KeyNames — Enter, Esc, every arrow, every
-//     function key, every Ctrl-letter — across the modifier combinations
-//     that matter for a named key (none, and each single modifier, plus the
-//     two-modifier combinations this package already declares at least one
-//     key with).
+//     function key, every Ctrl-letter.
 //  2. Every printable ASCII rune, space through '~' — the same range
-//     prompt.Bindings() (prompt.go) types over — across the same
-//     modifiers, since a bare letter/digit/symbol has no KeyNames entry at
-//     all and only reaches a name through KeyName's own KeyRune branch.
+//     prompt.Bindings() (prompt.go) types over — since a bare
+//     letter/digit/symbol has no KeyNames entry at all and only reaches a
+//     name through KeyName's own KeyRune branch.
 func reachableKeyNames() map[string]bool {
 	out := map[string]bool{}
 	add := func(ev *tcell.EventKey) { out[KeyName(ev)] = true }
 
-	mods := []tcell.ModMask{
-		tcell.ModNone,
-		tcell.ModShift,
-		tcell.ModAlt,
-		tcell.ModCtrl,
-		tcell.ModAlt | tcell.ModCtrl,
-		tcell.ModShift | tcell.ModAlt,
-	}
+	mods := allModifierCombinations()
 
 	for k := range tcell.KeyNames {
 		for _, m := range mods {
@@ -115,6 +150,32 @@ func declaredKeyOwners(t *testing.T) map[string]string {
 	collect("prompt.Bindings()", newPrompt("", nil, nil, nil).Bindings())
 
 	return owners
+}
+
+// TestAllModifierCombinationsIsTheFullPowerSet guards
+// allModifierCombinations itself: exactly 32 combinations (2^5, tcell's five
+// modifier bits), all distinct, ModNone (no bits at all) included — so a
+// future edit to modifierBits (adding or removing a bit) is caught here
+// rather than silently narrowing reachableKeyNames' coverage back down to a
+// hand-picked subset.
+func TestAllModifierCombinationsIsTheFullPowerSet(t *testing.T) {
+	combos := allModifierCombinations()
+	if len(combos) != 32 {
+		t.Fatalf("allModifierCombinations() returned %d combinations, want 32 (2^%d)", len(combos), len(modifierBits))
+	}
+	seen := map[tcell.ModMask]bool{}
+	for _, m := range combos {
+		if seen[m] {
+			t.Errorf("modifier combination %v appears more than once", m)
+		}
+		seen[m] = true
+	}
+	if !seen[tcell.ModNone] {
+		t.Error("allModifierCombinations() is missing ModNone (no modifiers at all)")
+	}
+	if !seen[tcell.ModShift|tcell.ModAlt|tcell.ModMeta|tcell.ModCtrl|tcell.ModHyper] {
+		t.Error("allModifierCombinations() is missing the combination with every bit set")
+	}
 }
 
 // TestEveryDeclaredKeyIsReachable is what would have caught all four prior
