@@ -126,6 +126,12 @@ func TestParseStatusV2(t *testing.T) {
 			want: StatusV2{Branch: "main", Dirty: false, Ahead: 0, Behind: 0, HasUpstream: false},
 		},
 		{
+			name: "detached HEAD",
+			in: "# branch.oid abc123\n" +
+				"# branch.head (detached)\n",
+			want: StatusV2{Branch: "(detached)", Dirty: false, Ahead: 0, Behind: 0, HasUpstream: false},
+		},
+		{
 			name: "dirty tree",
 			in: "# branch.head main\n" +
 				"# branch.upstream origin/main\n" +
