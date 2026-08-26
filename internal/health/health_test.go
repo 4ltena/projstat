@@ -177,6 +177,15 @@ func TestDerive(t *testing.T) {
 			want:       AtRisk,
 			wantReason: "days old",
 		},
+		{
+			name: "an upstream whose remote-tracking ref is gone is at risk",
+			in: Input{Signals: model.Signals{
+				IsGitRepo: true, Branch: "feat/gone", OnFeatureBranch: true,
+				HasUpstream: true, DivergenceUnknown: true, LastActivityUnix: day(1),
+			}},
+			want:       AtRisk,
+			wantReason: "divergence from it is unknown",
+		},
 	}
 
 	for _, c := range cases {

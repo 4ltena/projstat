@@ -21,6 +21,11 @@ type GitInfo struct {
 	Ahead          int
 	Behind         int
 	HasUpstream    bool
+	// DivergenceUnknown is true when an upstream is configured but its
+	// remote-tracking ref is gone (routine after `fetch --prune` removes a
+	// merged-and-deleted branch), so Ahead/Behind could not be read at all.
+	// They stay zero in that case, but zero must not be mistaken for "in sync".
+	DivergenceUnknown bool
 }
 
 // gitTimeout bounds every git invocation. A wedged repository must degrade one
@@ -60,6 +65,9 @@ type StatusV2 struct {
 	Ahead       int
 	Behind      int
 	HasUpstream bool
+	// DivergenceUnknown is true when branch.upstream was present but
+	// branch.ab never arrived — see ParseStatusV2.
+	DivergenceUnknown bool
 }
 
 // ParseStatusV2 pulls the branch, the dirty flag and the upstream divergence
@@ -70,9 +78,15 @@ type StatusV2 struct {
 // (by passing -uno) would quietly change how projects are classified.
 //
 // git omits both branch.upstream and branch.ab when no upstream is configured,
-// so HasUpstream=false and Ahead=0 mean "never pushed", not "in sync".
+// so HasUpstream=false and Ahead=0 mean "never pushed", not "in sync". But git
+// also omits branch.ab — while still emitting branch.upstream — when the
+// upstream is configured yet its remote-tracking ref no longer exists (the
+// routine case of `fetch --prune` removing a merged-and-deleted branch). That
+// case must not read as "0 ahead, 0 behind" either: DivergenceUnknown flags it
+// so callers can tell "in sync" from "we have no idea".
 func ParseStatusV2(out string) StatusV2 {
 	var s StatusV2
+	sawAB := false
 	for _, line := range strings.Split(out, "\n") {
 		if line == "" {
 			continue
@@ -84,12 +98,14 @@ func ParseStatusV2(out string) StatusV2 {
 			s.HasUpstream = strings.TrimSpace(strings.TrimPrefix(line, "# branch.upstream ")) != ""
 		case strings.HasPrefix(line, "# branch.ab "):
 			s.Ahead, s.Behind = parseAheadBehind(strings.TrimPrefix(line, "# branch.ab "))
+			sawAB = true
 		case strings.HasPrefix(line, "#"):
 			// other headers carry nothing we classify on
 		default:
 			s.Dirty = true
 		}
 	}
+	s.DivergenceUnknown = s.HasUpstream && !sawAB
 	return s
 }
 
@@ -133,6 +149,7 @@ func GitSignals(dir string) GitInfo {
 		st := ParseStatusV2(s)
 		g.Branch, g.Dirty = st.Branch, st.Dirty
 		g.Ahead, g.Behind, g.HasUpstream = st.Ahead, st.Behind, st.HasUpstream
+		g.DivergenceUnknown = st.DivergenceUnknown
 	}
 
 	head := ""

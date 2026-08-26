@@ -20,34 +20,38 @@ type DocInfo struct {
 
 // Signals is the raw evidence collected for one project.
 type Signals struct {
-	SpecCount        int     `json:"specCount"`
-	PlanCount        int     `json:"planCount"`
-	LatestSpec       string  `json:"latestSpec"` // "YYYY-MM-DD" or ""
-	LatestPlan       string  `json:"latestPlan"`
-	HasProgress      bool    `json:"hasProgress"`
-	TasksTotal       int     `json:"tasksTotal"`
-	TasksComplete    int     `json:"tasksComplete"`
-	AllComplete      bool    `json:"allComplete"`
-	ReadyToMerge     bool    `json:"readyToMerge"`
-	Tasks            []Task  `json:"tasks,omitempty"`
-	TasksSource      string  `json:"tasksSource,omitempty"` // progress / plan
-	TasksTruncated   bool    `json:"tasksTruncated,omitempty"`
-	HasFinalfix      bool    `json:"hasFinalfix"`
-	IsGitRepo        bool    `json:"isGitRepo"`
-	CommitCount      int     `json:"commitCount"`
-	LastCommitUnix   int64   `json:"lastCommitUnix"`
-	Branch           string  `json:"branch"`
-	OnFeatureBranch  bool    `json:"onFeatureBranch"`
-	Dirty            bool    `json:"dirty"`
-	Ahead            int     `json:"ahead"`
-	Behind           int     `json:"behind"`
-	HasUpstream      bool    `json:"hasUpstream"`
-	HasCode          bool    `json:"hasCode"`
-	Lang             string  `json:"lang"`
-	HasReadme        bool    `json:"hasReadme"`
-	DoneKeyword      bool    `json:"doneKeyword"`
-	LastActivityUnix int64   `json:"lastActivityUnix"`
-	Doc              DocInfo `json:"doc"`
+	SpecCount       int    `json:"specCount"`
+	PlanCount       int    `json:"planCount"`
+	LatestSpec      string `json:"latestSpec"` // "YYYY-MM-DD" or ""
+	LatestPlan      string `json:"latestPlan"`
+	HasProgress     bool   `json:"hasProgress"`
+	TasksTotal      int    `json:"tasksTotal"`
+	TasksComplete   int    `json:"tasksComplete"`
+	AllComplete     bool   `json:"allComplete"`
+	ReadyToMerge    bool   `json:"readyToMerge"`
+	Tasks           []Task `json:"tasks,omitempty"`
+	TasksSource     string `json:"tasksSource,omitempty"` // progress / plan
+	TasksTruncated  bool   `json:"tasksTruncated,omitempty"`
+	HasFinalfix     bool   `json:"hasFinalfix"`
+	IsGitRepo       bool   `json:"isGitRepo"`
+	CommitCount     int    `json:"commitCount"`
+	LastCommitUnix  int64  `json:"lastCommitUnix"`
+	Branch          string `json:"branch"`
+	OnFeatureBranch bool   `json:"onFeatureBranch"`
+	Dirty           bool   `json:"dirty"`
+	Ahead           int    `json:"ahead"`
+	Behind          int    `json:"behind"`
+	HasUpstream     bool   `json:"hasUpstream"`
+	// DivergenceUnknown is true when HasUpstream is true but the upstream's
+	// remote-tracking ref is gone, so Ahead/Behind are unreadable rather than
+	// zero. See scan.ParseStatusV2.
+	DivergenceUnknown bool    `json:"divergenceUnknown"`
+	HasCode           bool    `json:"hasCode"`
+	Lang              string  `json:"lang"`
+	HasReadme         bool    `json:"hasReadme"`
+	DoneKeyword       bool    `json:"doneKeyword"`
+	LastActivityUnix  int64   `json:"lastActivityUnix"`
+	Doc               DocInfo `json:"doc"`
 }
 
 // Result is the classifier output for one project.

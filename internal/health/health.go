@@ -147,6 +147,8 @@ func Derive(in Input, nowUnix int64) Health {
 			fmt.Sprintf("%s is %d days old", s.Doc.Source, (nowUnix-s.Doc.UpdatedUnix)/86400)},
 		{AtRisk, in.DocNotUpdated,
 			"work landed without updating the current-state document"},
+		{AtRisk, s.HasUpstream && s.DivergenceUnknown,
+			fmt.Sprintf("%s's upstream ref is gone; divergence from it is unknown", s.Branch)},
 		// Never-pushed goes last among AtRisk rules — see the comment above.
 		{AtRisk, !s.HasUpstream && s.CommitCount >= NeverPushedCommits,
 			fmt.Sprintf("%s has no upstream", s.Branch)},
