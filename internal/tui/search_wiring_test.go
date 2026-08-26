@@ -230,6 +230,74 @@ func TestEscCancelsAnInProgressSearch(t *testing.T) {
 	}
 }
 
+// TestEscDuringASearchLeavesAConfirmedFilterAlone covers the first half of
+// Esc's dual duty on Projects (see panel_projects.go's escHandler): with a
+// confirmed filter narrowing the rows and a search running on top of it,
+// Esc must clear only the search — the filter, and the row count it
+// produced, must be untouched.
+func TestEscDuringASearchLeavesAConfirmedFilterAlone(t *testing.T) {
+	d, app, _ := newTestDashboard(t, 80, 50)
+	press(app, d, '2') // focus Projects
+
+	pressNamed(app, d, tcell.KeyCtrlS, tcell.ModCtrl)
+	typeInto(app, d, "tools")
+	pressNamed(app, d, tcell.KeyEnter, tcell.ModNone)
+	filteredN := countOfN(t, d.projects.Title())
+	if filteredN == 0 {
+		t.Fatal("filtering on \"tools\" left no rows; test cannot show the filter survives Esc")
+	}
+
+	press(app, d, '/')
+	typeInto(app, d, "tools")
+	pressNamed(app, d, tcell.KeyEnter, tcell.ModNone)
+	if !d.projects.searching {
+		t.Fatal("search did not confirm; test setup is wrong")
+	}
+
+	pressNamed(app, d, tcell.KeyEsc, tcell.ModNone)
+
+	if d.projects.searching {
+		t.Error("Esc left the search active instead of clearing it")
+	}
+	if d.projects.filter != "tools" {
+		t.Errorf("Esc during a search cleared the filter too: filter = %q, want %q", d.projects.filter, "tools")
+	}
+	if got := countOfN(t, d.projects.Title()); got != filteredN {
+		t.Errorf("Title() after Esc during a search = %q, want N still %d (the filter, not the search)", d.projects.Title(), filteredN)
+	}
+}
+
+// TestEscClearsAConfirmedFilterWhenNotSearching covers the second half: the
+// coordinator's own finding was that confirming Ctrl+S with an empty buffer
+// already clears a filter, but nothing makes that discoverable, and Esc —
+// the key a user actually reaches for — did nothing once a filter was
+// confirmed and no search was running. This is the fix: Esc now clears it,
+// and the row count reverts to the unfiltered total in the same frame.
+func TestEscClearsAConfirmedFilterWhenNotSearching(t *testing.T) {
+	d, app, _ := newTestDashboard(t, 80, 50)
+	press(app, d, '2') // focus Projects
+	unfilteredN := countOfN(t, d.projects.Title())
+
+	pressNamed(app, d, tcell.KeyCtrlS, tcell.ModCtrl)
+	typeInto(app, d, "tools")
+	pressNamed(app, d, tcell.KeyEnter, tcell.ModNone)
+	if d.projects.filter != "tools" {
+		t.Fatalf("filter did not confirm; test setup is wrong (filter = %q)", d.projects.filter)
+	}
+	if got := countOfN(t, d.projects.Title()); got == unfilteredN {
+		t.Fatalf("filtering on \"tools\" did not change N (%d); test cannot show Esc reverses it", unfilteredN)
+	}
+
+	pressNamed(app, d, tcell.KeyEsc, tcell.ModNone)
+
+	if d.projects.filter != "" {
+		t.Errorf("filter after Esc = %q, want cleared", d.projects.filter)
+	}
+	if got := countOfN(t, d.projects.Title()); got != unfilteredN {
+		t.Errorf("Title() after Esc cleared the filter = %q, want N back to %d", d.projects.Title(), unfilteredN)
+	}
+}
+
 // TestFooterStaysExactlyTheGivenWidthWithJapaneseInput covers the brief's
 // own width rule (render.Width, not bytes or runes — the board renders
 // Japanese from real project documents) for the one new render surface this

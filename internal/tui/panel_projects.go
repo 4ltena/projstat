@@ -55,10 +55,48 @@ func (p *Projects) Selected() string {
 }
 
 func (p *Projects) Bindings() BindingSet {
-	return p.searchBindings(BindingSet{
+	bs := p.searchBindings(BindingSet{
 		{Keys: []string{"j", "Down"}, Description: "down"},
 		{Keys: []string{"k", "Up"}, Description: "up"},
 	})
+	// searchBindings already declared "Esc" (clear an in-progress/confirmed
+	// search); BindingSet.Validate rejects the same key declared twice, so
+	// giving Esc its second duty here — clearing a confirmed filter — has
+	// to rewrite that entry's Handler rather than append a second one. The
+	// two cases are mutually exclusive by construction: while the Ctrl+S
+	// prompt is composing, it holds modal focus and claims Esc itself (see
+	// prompt.go), so escHandler only ever runs once that prompt has closed,
+	// with p.searching meaning "an in-progress/confirmed Projects search"
+	// and p.filter meaning "a confirmed Ctrl+S filter" — never both at once
+	// contending for the same press, since escHandler always prefers a live
+	// search when both happen to be true (see its own doc comment).
+	for i, b := range bs {
+		if len(b.Keys) == 1 && b.Keys[0] == "Esc" {
+			bs[i].Handler = p.escHandler
+		}
+	}
+	return bs
+}
+
+// escHandler gives Esc dual duty on Projects, the only panel with a filter:
+// clear an in-progress or confirmed search first (list.searchClear, shared
+// with every other panel), and only when no search is running, clear a
+// confirmed filter instead.
+//
+// This exists because confirming Ctrl+S with an empty buffer already clears
+// a filter, but nothing about that is discoverable — a user reaches for Esc,
+// the key that cancels everything else in this board, and before this it
+// did nothing once a filter was confirmed (searchClear is a no-op when
+// !l.searching). Esc during a search still leaves any filter untouched: only
+// the search itself is what Esc claims when one is active.
+func (p *Projects) escHandler() error {
+	if p.searching {
+		return p.searchClear()
+	}
+	if p.filter != "" {
+		p.filter = ""
+	}
+	return nil
 }
 
 // SearchRows is the text "/" matches against for this panel — see
