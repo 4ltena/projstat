@@ -126,8 +126,11 @@ func TestBuildHealthReportAttentionRecencySort(t *testing.T) {
 }
 
 // TestBuildHealthReportActiveFilter covers section 4's default filter
-// (excludes Dormant and stage "done") and the -all override that includes
-// everything.
+// (excludes Dormant, Unknown, and stage "done") and the -all override that
+// includes everything. Unknown means no evidence at all — neither a git repo
+// nor a current-state doc — and was previously let through by the default
+// filter (it is neither Dormant nor stage done), which let every
+// unknown-health project dominate the Active section.
 func TestBuildHealthReportActiveFilter(t *testing.T) {
 	inFlight := model.Project{
 		Path: "in-flight", Stage: model.StageCoding, SubStage: classify.SubImpl,
@@ -141,16 +144,34 @@ func TestBuildHealthReportActiveFilter(t *testing.T) {
 		Path: "done", Stage: model.StageDone, SubStage: classify.SubDone,
 		Signals: model.Signals{IsGitRepo: true, Branch: "main", HasUpstream: true, LastActivityUnix: testDay(1)},
 	}
-	projects := []model.Project{inFlight, dormant, done}
+	unknown := model.Project{
+		Path: "unknown-proj", Stage: model.StageCoding, SubStage: classify.SubImpl,
+		Signals: model.Signals{}, // neither a git repo nor a doc: health.Derive returns Unknown
+	}
+	projects := []model.Project{inFlight, dormant, done, unknown}
 
 	report := buildHealthReport(projects, nil, 0, testNow, false)
 	if len(report.Active) != 1 || report.Active[0].Path != "in-flight" {
 		t.Fatalf("default Active = %+v, want only in-flight", report.Active)
 	}
+	for _, row := range report.Active {
+		if row.Path == "unknown-proj" {
+			t.Errorf("default Active includes unknown-proj, want it excluded (Level=%v)", row.Level)
+		}
+	}
 
 	all := buildHealthReport(projects, nil, 0, testNow, true)
-	if len(all.Active) != 3 {
-		t.Fatalf("-all Active has %d rows, want 3", len(all.Active))
+	if len(all.Active) != 4 {
+		t.Fatalf("-all Active has %d rows, want 4", len(all.Active))
+	}
+	foundUnknown := false
+	for _, row := range all.Active {
+		if row.Path == "unknown-proj" {
+			foundUnknown = true
+		}
+	}
+	if !foundUnknown {
+		t.Errorf("-all Active = %+v, want unknown-proj present", all.Active)
 	}
 }
 
@@ -224,7 +245,7 @@ func TestRenderTasksCap(t *testing.T) {
 		tasks = append(tasks, model.Task{Number: i, Title: "task", State: "pending"})
 	}
 	var buf bytes.Buffer
-	renderTasks(&buf, tasks, 2, 8)
+	renderTasks(&buf, tasks, 2, 8, "progress")
 	out := buf.String()
 
 	for i := 1; i <= 5; i++ {
@@ -239,6 +260,44 @@ func TestRenderTasksCap(t *testing.T) {
 	}
 	if !strings.Contains(out, "3 more") {
 		t.Errorf("output missing the cut marker for 3 more tasks:\n%s", out)
+	}
+}
+
+// TestRenderTasksProgressSourceShowsRatio covers the "progress" source: the
+// completion ratio is real (from .superpowers/sdd/progress.md) and must be
+// shown.
+func TestRenderTasksProgressSourceShowsRatio(t *testing.T) {
+	tasks := []model.Task{{Number: 1, Title: "task", State: "done"}}
+	var buf bytes.Buffer
+	renderTasks(&buf, tasks, 2, 8, "progress")
+	out := buf.String()
+	if !strings.Contains(out, "tasks (2/8):") {
+		t.Errorf("output = %q, want it to contain the completion ratio \"tasks (2/8):\"", out)
+	}
+}
+
+// TestRenderTasksPlanSourceOmitsRatio covers the defect from the real run
+// against codex/polaris: when tasks come from a docs/superpowers/plans/*.md
+// file rather than progress.md, TasksTotal/TasksComplete are always 0 (a
+// plan's checkboxes track worker steps, not completion) and must not be
+// rendered as a "0/0" ratio above a list of tasks. The output must instead
+// say where the rows came from and how many there are.
+func TestRenderTasksPlanSourceOmitsRatio(t *testing.T) {
+	var tasks []model.Task
+	for i := 1; i <= 9; i++ {
+		tasks = append(tasks, model.Task{Number: i, Title: "task", State: "pending"})
+	}
+	var buf bytes.Buffer
+	renderTasks(&buf, tasks, 0, 0, "plan")
+	out := buf.String()
+	if strings.Contains(out, "0/0") {
+		t.Errorf("output = %q, must not render a meaningless 0/0 ratio for a plan source", out)
+	}
+	if !strings.Contains(out, "9") {
+		t.Errorf("output = %q, want it to say how many task rows came from the plan (9)", out)
+	}
+	if !strings.Contains(out, "plan") {
+		t.Errorf("output = %q, want it to say the rows came from a plan", out)
 	}
 }
 

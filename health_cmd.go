@@ -77,8 +77,14 @@ type attentionRow struct {
 	Git           gitSummary   `json:"git"`
 	NextAction    []string     `json:"nextAction,omitempty"`
 	Tasks         []model.Task `json:"tasks,omitempty"`
-	TasksTotal    int          `json:"tasksTotal"`
-	TasksComplete int          `json:"tasksComplete"`
+	// TasksSource is "progress" or "plan" (see model.Signals.TasksSource).
+	// TasksTotal/TasksComplete only carry a meaningful ratio when this is
+	// "progress" — a plan's checkboxes track worker steps, not completion,
+	// and are never counted, so both fields stay 0 and are omitted for a
+	// "plan" source rather than rendering a false "0/0".
+	TasksSource   string `json:"tasksSource,omitempty"`
+	TasksTotal    int    `json:"tasksTotal,omitempty"`
+	TasksComplete int    `json:"tasksComplete,omitempty"`
 }
 
 // activeRow is one project surfaced in the Active projects section.
@@ -247,7 +253,11 @@ func buildHealthReport(projects []model.Project, statusByPath map[string]session
 	var active []activeRow
 	for _, sc := range scoredAll {
 		p, h := sc.project, sc.h
-		if !all && (h.Level == health.Dormant || p.Stage == model.StageDone) {
+		// Unknown means no evidence at all (not a git repo and no
+		// current-state doc) — excluded from the default Active view for the
+		// same reason Dormant and done are: it has nothing to report. -all
+		// still shows it.
+		if !all && (h.Level == health.Dormant || h.Level == health.Unknown || p.Stage == model.StageDone) {
 			continue
 		}
 		active = append(active, activeRow{
@@ -312,6 +322,7 @@ func toAttentionRow(p model.Project, h health.Health) attentionRow {
 		},
 		NextAction:    s.Doc.NextAction,
 		Tasks:         s.Tasks,
+		TasksSource:   s.TasksSource,
 		TasksTotal:    s.TasksTotal,
 		TasksComplete: s.TasksComplete,
 	}
@@ -339,7 +350,7 @@ func renderHealth(w io.Writer, report healthReport) {
 			fmt.Fprintf(w, "  reason: %s\n", reason)
 		}
 		renderNextAction(w, row.NextAction)
-		renderTasks(w, row.Tasks, row.TasksComplete, row.TasksTotal)
+		renderTasks(w, row.Tasks, row.TasksComplete, row.TasksTotal, row.TasksSource)
 	}
 
 	fmt.Fprintf(w, "\nActive projects (%d)\n", len(report.Active))
@@ -402,11 +413,22 @@ func wrapRunes(s string, width int) []string {
 	return out
 }
 
-func renderTasks(w io.Writer, tasks []model.Task, complete, total int) {
+// renderTasks prints the task rows for one attention project. When source is
+// "progress", complete/total is a real completion ratio and is shown as one.
+// Any other source (currently only "plan") means the rows came from a plan's
+// checkboxes, which track steps a worker ticks off rather than completion —
+// total/complete are always 0 for that source (see model.Signals.TasksSource)
+// and printing them as a ratio would read as "0 of 0 tasks" above a list of
+// tasks. Instead say where the rows came from and how many there are.
+func renderTasks(w io.Writer, tasks []model.Task, complete, total int, source string) {
 	if len(tasks) == 0 {
 		return
 	}
-	fmt.Fprintf(w, "  tasks (%d/%d):\n", complete, total)
+	if source == "progress" {
+		fmt.Fprintf(w, "  tasks (%d/%d):\n", complete, total)
+	} else {
+		fmt.Fprintf(w, "  tasks (%d, from latest plan):\n", len(tasks))
+	}
 	shown := tasks
 	more := 0
 	if len(shown) > taskRowCap {
