@@ -1,4 +1,4 @@
-package server
+package board
 
 import (
 	"os"
@@ -62,11 +62,11 @@ func TestRefreshKeepsConfiguredOrder(t *testing.T) {
 		want = append(want, name)
 	}
 
-	c := newCache()
-	c.refresh(cfg, root, time.Now().Unix(), true, 8)
+	c := NewCache()
+	c.Refresh(cfg, root, time.Now().Unix(), true, 8)
 
 	got := []string{}
-	for _, p := range c.snapshot() {
+	for _, p := range c.Snapshot() {
 		got = append(got, p.Path)
 	}
 	if !slices.Equal(got, want) {
@@ -85,22 +85,22 @@ func TestRefreshOnlyRecomputesChangedProjects(t *testing.T) {
 		{Path: "B", Name: "B"},
 	}}
 
-	c := newCache()
-	if n := c.refresh(cfg, root, time.Now().Unix(), true, 2); n != 2 {
+	c := NewCache()
+	if n := c.Refresh(cfg, root, time.Now().Unix(), true, 2); n != 2 {
 		t.Fatalf("priming refresh recomputed %d projects, want 2", n)
 	}
-	if n := c.refresh(cfg, root, time.Now().Unix(), false, 2); n != 0 {
+	if n := c.Refresh(cfg, root, time.Now().Unix(), false, 2); n != 0 {
 		t.Fatalf("nothing changed, yet refresh recomputed %d projects", n)
 	}
 
 	time.Sleep(10 * time.Millisecond)
 	mkfile(t, filepath.Join(root, "B", ".superpowers/sdd/progress.md"), "Task 1: complete\n")
 
-	if n := c.refresh(cfg, root, time.Now().Unix(), false, 2); n != 1 {
+	if n := c.Refresh(cfg, root, time.Now().Unix(), false, 2); n != 1 {
 		t.Fatalf("only B changed, yet refresh recomputed %d projects", n)
 	}
-	if len(c.snapshot()) != 2 {
-		t.Fatalf("a partial refresh must not drop the untouched project: %+v", c.snapshot())
+	if len(c.Snapshot()) != 2 {
+		t.Fatalf("a partial refresh must not drop the untouched project: %+v", c.Snapshot())
 	}
 }
 
@@ -115,14 +115,14 @@ func TestRefreshKeepsTheLiveFlagSetByTheEventLayer(t *testing.T) {
 	mkfile(t, filepath.Join(root, "A", "README.md"), "# a")
 	cfg := config.Config{Projects: []config.Project{{Path: "A", Name: "A"}}}
 
-	c := newCache()
-	c.refresh(cfg, root, time.Now().Unix(), true, 1)
-	c.setLive(map[string]bool{"A": true})
+	c := NewCache()
+	c.Refresh(cfg, root, time.Now().Unix(), true, 1)
+	c.SetLive(map[string]bool{"A": true})
 
 	// The slow sweep forces a rebuild of every project.
-	c.refresh(cfg, root, time.Now().Unix(), true, 1)
+	c.Refresh(cfg, root, time.Now().Unix(), true, 1)
 
-	if !c.snapshot()[0].Live {
+	if !c.Snapshot()[0].Live {
 		t.Fatal("a forced rebuild cleared Live; the LIVE badge would vanish while the session is still open")
 	}
 }
@@ -132,13 +132,13 @@ func TestSetLiveDoesNotDisturbTheScanLayer(t *testing.T) {
 	mkfile(t, filepath.Join(root, "A", "docs/superpowers/specs/2026-06-01-a-design.md"), "# a")
 	cfg := config.Config{Projects: []config.Project{{Path: "A", Name: "A"}}}
 
-	c := newCache()
-	c.refresh(cfg, root, time.Now().Unix(), true, 1)
-	before := c.snapshot()[0]
+	c := NewCache()
+	c.Refresh(cfg, root, time.Now().Unix(), true, 1)
+	before := c.Snapshot()[0]
 
-	c.setLive(map[string]bool{"A": true})
+	c.SetLive(map[string]bool{"A": true})
 
-	after := c.snapshot()[0]
+	after := c.Snapshot()[0]
 	if !after.Live {
 		t.Fatal("setLive did not mark the project live")
 	}

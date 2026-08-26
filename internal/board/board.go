@@ -1,15 +1,12 @@
-package server
+package board
 
 import (
-	"context"
 	"fmt"
 	"os"
 	"path/filepath"
 	"sync"
-	"time"
 
 	"github.com/4ltena/projstat/internal/config"
-	"github.com/4ltena/projstat/internal/eventstore"
 	"github.com/4ltena/projstat/internal/model"
 )
 
@@ -47,18 +44,18 @@ func Fingerprint(abs string) string {
 	return string(b)
 }
 
-type cache struct {
+type Cache struct {
 	mu     sync.RWMutex
 	byPath map[string]model.Project
 	fps    map[string]string
 	order  []string
 }
 
-func newCache() *cache {
-	return &cache{byPath: map[string]model.Project{}, fps: map[string]string{}}
+func NewCache() *Cache {
+	return &Cache{byPath: map[string]model.Project{}, fps: map[string]string{}}
 }
 
-func (c *cache) snapshot() []model.Project {
+func (c *Cache) Snapshot() []model.Project {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
 	out := make([]model.Project, 0, len(c.order))
@@ -74,7 +71,7 @@ func (c *cache) snapshot() []model.Project {
 // single producer goroutine in refresh, in configured order, so the board keeps
 // projects.toml's order. Recording the order in put instead would hand it to
 // whichever worker finished first.
-func (c *cache) track(path string) {
+func (c *Cache) track(path string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	for _, p := range c.order {
@@ -95,7 +92,7 @@ func (c *cache) track(path string) {
 // session that is merely open does not change. The two layers own disjoint
 // fields — scan owns Stage/SubStage, the event layer owns Live —
 // and neither may overwrite the other's.
-func (c *cache) put(p model.Project, fp string) {
+func (c *Cache) put(p model.Project, fp string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	p.Live = c.byPath[p.Path].Live
@@ -103,7 +100,7 @@ func (c *cache) put(p model.Project, fp string) {
 	c.fps[p.Path] = fp
 }
 
-func (c *cache) fingerprint(path string) string {
+func (c *Cache) fingerprint(path string) string {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
 	return c.fps[path]
@@ -111,7 +108,7 @@ func (c *cache) fingerprint(path string) string {
 
 // setLive marks which projects currently have an open session. Nothing else on
 // the project record may be written from the event layer.
-func (c *cache) setLive(live map[string]bool) {
+func (c *Cache) SetLive(live map[string]bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	for path, p := range c.byPath {
@@ -122,7 +119,7 @@ func (c *cache) setLive(live map[string]bool) {
 
 // refresh recomputes the projects whose fingerprint moved. workers bounds the
 // number of concurrent git invocations.
-func (c *cache) refresh(cfg config.Config, root string, now int64, force bool, workers int) (changed int) {
+func (c *Cache) Refresh(cfg config.Config, root string, now int64, force bool, workers int) (changed int) {
 	type job struct {
 		pc config.Project
 		fp string
@@ -157,56 +154,4 @@ func (c *cache) refresh(cfg config.Config, root string, now int64, force bool, w
 	close(jobs)
 	wg.Wait()
 	return changed
-}
-
-// Start runs the two loops: a cheap stat tick and a slow full sweep. It returns
-// once ctx is done.
-func (s *Server) Start(ctx context.Context) {
-	s.cache.refresh(s.cfg, s.root, time.Now().Unix(), true, 8) // prime
-	s.publish()
-
-	fast := time.NewTicker(time.Second)
-	slow := time.NewTicker(30 * time.Second)
-	events := time.NewTicker(time.Second)
-	prune := time.NewTicker(time.Hour)
-	// The reaper and the transcript index share the 5s tick: neither belongs on
-	// the 1s tick, which exists to stat fingerprints and must stay cheap.
-	reap := time.NewTicker(5 * time.Second)
-	defer fast.Stop()
-	defer slow.Stop()
-	defer events.Stop()
-	defer prune.Stop()
-	defer reap.Stop()
-
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-fast.C:
-			if n := s.cache.refresh(s.cfg, s.root, time.Now().Unix(), false, 4); n > 0 {
-				s.publish()
-			}
-		case <-slow.C:
-			if n := s.cache.refresh(s.cfg, s.root, time.Now().Unix(), true, 8); n > 0 {
-				s.publish()
-			}
-		case <-events.C:
-			if s.reloadSessions() {
-				s.publish()
-			}
-		case <-prune.C:
-			// main prunes once before serving. Without this the log would grow
-			// without bound on a dashboard left running for weeks.
-			if s.retention > 0 && s.eventsDir != "" {
-				_, _ = eventstore.Prune(s.eventsDir, time.Now(), s.retention)
-			}
-		case now := <-reap.C:
-			if s.index != nil {
-				s.index.Refresh(s.root, s.cfg.Projects)
-			}
-			if s.terms != nil {
-				s.terms.Reap(now)
-			}
-		}
-	}
 }

@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/4ltena/projstat/internal/board"
 	"github.com/4ltena/projstat/internal/broadcast"
 	"github.com/4ltena/projstat/internal/config"
 	"github.com/4ltena/projstat/internal/eventstore"
@@ -68,7 +69,7 @@ type Server struct {
 	staticFS  fs.FS
 	cfg       config.Config
 	meta      Meta
-	cache     *cache
+	cache     *board.Cache
 	hub       *broadcast.Hub
 	eventsDir string
 	retention int
@@ -114,7 +115,7 @@ func New(root string, staticFS fs.FS, cfg config.Config, meta Meta, opts Options
 		staticFS:  staticFS,
 		cfg:       cfg,
 		meta:      meta,
-		cache:     newCache(),
+		cache:     board.NewCache(),
 		hub:       broadcast.New(),
 		eventsDir: opts.EventsDir,
 		retention: opts.Retention,
@@ -169,12 +170,12 @@ func localOnly(next http.Handler) http.Handler {
 // Snapshot returns the cached projects. Request paths read the cache and never
 // shell out to git: the tick owns recomputation.
 func (s *Server) Snapshot() []model.Project {
-	return s.cache.snapshot()
+	return s.cache.Snapshot()
 }
 
 func (s *Server) handleProjects(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
-	json.NewEncoder(w).Encode(s.cache.snapshot())
+	json.NewEncoder(w).Encode(s.cache.Snapshot())
 }
 
 func (s *Server) handleSessions(w http.ResponseWriter, r *http.Request) {
@@ -310,7 +311,7 @@ func (s *Server) reloadSessions() bool {
 	s.sessions, s.corrupt, s.unmapped, s.unmappedDirs, s.lastSig = views, corrupt, unmapped, dirs, sig
 	s.mu.Unlock()
 	if changed {
-		s.cache.setLive(live)
+		s.cache.SetLive(live)
 	}
 	return changed
 }
@@ -323,7 +324,7 @@ func (s *Server) snapshotJSON() []byte {
 		dirs = []string{}
 	}
 	b, _ := json.Marshal(map[string]any{
-		"projects":     s.cache.snapshot(),
+		"projects":     s.cache.Snapshot(),
 		"sessions":     s.sessionsSnapshot(),
 		"unmappedDirs": dirs,
 	})

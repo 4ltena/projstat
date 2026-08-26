@@ -21,6 +21,16 @@ import (
 	"github.com/4ltena/projstat/internal/term"
 )
 
+func mkfile(t *testing.T, path, content string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // newTestServer builds a server over a temp root with one project "A" and an
 // empty event log. SettingsPath points into a temp dir: a test must never read
 // or write the real ~/.claude/settings.json.
@@ -48,7 +58,7 @@ func newTestServer(t *testing.T) *Server {
 		})
 	// Handlers read the cache and never scan; Start would prime it. Drive the
 	// same refresh directly instead of racing a ticker.
-	srv.cache.refresh(cfg, root, time.Now().Unix(), true, 1)
+	srv.cache.Refresh(cfg, root, time.Now().Unix(), true, 1)
 	return srv
 }
 
@@ -66,7 +76,7 @@ func TestAPIProjects(t *testing.T) {
 	srv := New(root, static, cfg, Meta{Version: "test"}, Options{})
 	// The handler reads the cache and never scans. Start would prime it; this
 	// test drives the same refresh directly instead of racing a ticker.
-	srv.cache.refresh(cfg, root, time.Now().Unix(), true, 1)
+	srv.cache.Refresh(cfg, root, time.Now().Unix(), true, 1)
 	ts := httptest.NewServer(srv.Handler())
 	defer ts.Close()
 
@@ -106,7 +116,7 @@ func TestAPIProjectsIncludesInstructionDefinedProject(t *testing.T) {
 		t.Fatal(err)
 	}
 	srv := New(root, fstest.MapFS{}, cfg, Meta{Version: "test"}, Options{})
-	srv.cache.refresh(cfg, root, time.Now().Unix(), true, 1)
+	srv.cache.Refresh(cfg, root, time.Now().Unix(), true, 1)
 	req := httptest.NewRequest(http.MethodGet, "/api/projects", nil)
 	req.Host = "127.0.0.1:7777"
 	rr := httptest.NewRecorder()
@@ -353,7 +363,7 @@ func TestReloadSessionsMapsEventsOntoProjects(t *testing.T) {
 
 	// The event layer decorates Live and touches neither stage field owned by the
 	// scan layer.
-	for _, p := range srv.cache.snapshot() {
+	for _, p := range srv.cache.Snapshot() {
 		if p.Path == "A" && !p.Live {
 			t.Fatal("project A has an open session but Live = false")
 		}
