@@ -50,6 +50,9 @@ func Fingerprint(abs string) string {
 	return string(b)
 }
 
+// Cache holds the most recently computed model.Project for every configured
+// project, keyed by path, along with the fingerprint each was computed from
+// and the served order. It is safe for concurrent use.
 type Cache struct {
 	mu     sync.RWMutex
 	byPath map[string]model.Project
@@ -57,10 +60,13 @@ type Cache struct {
 	order  []string
 }
 
+// NewCache returns an empty Cache, ready for Refresh to populate.
 func NewCache() *Cache {
 	return &Cache{byPath: map[string]model.Project{}, fps: map[string]string{}}
 }
 
+// Snapshot returns every tracked project in served order. Safe to call
+// concurrently with Refresh.
 func (c *Cache) Snapshot() []model.Project {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
@@ -74,7 +80,7 @@ func (c *Cache) Snapshot() []model.Project {
 }
 
 // track fixes a project's position in the served order. It is called from the
-// single producer goroutine in refresh, in configured order, so the board keeps
+// single producer goroutine in Refresh, in configured order, so the board keeps
 // projects.toml's order. Recording the order in put instead would hand it to
 // whichever worker finished first.
 func (c *Cache) track(path string) {
@@ -94,7 +100,7 @@ func (c *Cache) track(path string) {
 // buildOne belongs to the scan layer and knows nothing about sessions, so every
 // project it returns has Live=false. Taking that at face value would let the
 // 30s full sweep blank every LIVE badge, and reloadSessions would not put them
-// back: it only calls setLive when the derived session state *changes*, and a
+// back: it only calls SetLive when the derived session state *changes*, and a
 // session that is merely open does not change. The two layers own disjoint
 // fields — scan owns Stage/SubStage, the event layer owns Live —
 // and neither may overwrite the other's.
@@ -112,7 +118,7 @@ func (c *Cache) fingerprint(path string) string {
 	return c.fps[path]
 }
 
-// setLive marks which projects currently have an open session. Nothing else on
+// SetLive marks which projects currently have an open session. Nothing else on
 // the project record may be written from the event layer.
 func (c *Cache) SetLive(live map[string]bool) {
 	c.mu.Lock()
@@ -123,7 +129,7 @@ func (c *Cache) SetLive(live map[string]bool) {
 	}
 }
 
-// refresh recomputes the projects whose fingerprint moved. workers bounds the
+// Refresh recomputes the projects whose fingerprint moved. workers bounds the
 // number of concurrent git invocations.
 func (c *Cache) Refresh(cfg config.Config, root string, now int64, force bool, workers int) (changed int) {
 	type job struct {
