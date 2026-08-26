@@ -35,22 +35,34 @@ type Snapshot struct {
 
 // Build assembles a snapshot. now is passed rather than read so every frame is
 // reproducible in a test.
-func Build(projects []model.Project, sessions []session.Session, unregistered []string,
+//
+// sessions is keyed by project path, already resolved by the caller. state
+// has no opinion about how a session's cwd maps onto a project — that
+// resolution belongs to internal/config.ResolveProject, which walks worktrees
+// and resolves symlinks and checks path-segment boundaries so "foo" never
+// matches "foobar". state cannot do that itself without importing config, and
+// a naive cwd-suffix match here would silently miss every worktree session
+// (a native worktree's cwd is <project>/.claude/worktrees/<name>, which does
+// not end in the project's own path).
+func Build(projects []model.Project, sessions map[string][]session.Session, unregistered []string,
 	annots map[string]model.Annotation, now int64) Snapshot {
 
-	byCWD := map[string]*session.Session{}
-	for i := range sessions {
-		byCWD[sessions[i].CWD] = &sessions[i]
+	snap := Snapshot{TakenAt: now}
+	// Sessions carries every live session regardless of project, for a
+	// Sessions panel that lists all of them; Rows only carries the one that
+	// best represents each project (see mostUrgent).
+	for _, list := range sessions {
+		snap.Sessions = append(snap.Sessions, list...)
 	}
+	sortSessions(snap.Sessions)
 
-	snap := Snapshot{Sessions: sessions, TakenAt: now}
 	for _, p := range projects {
 		r := Row{
 			Path: p.Path, Name: p.Name, Category: p.Category,
 			Stage: p.Stage, SubStage: p.SubStage, Signals: p.Signals,
 			Annotation: annots[p.Path],
 		}
-		r.Session = sessionFor(byCWD, p.Path)
+		r.Session = mostUrgent(sessions[p.Path])
 		st := session.Status("")
 		if r.Session != nil {
 			st = r.Session.Status
@@ -71,15 +83,47 @@ func Build(projects []model.Project, sessions []session.Session, unregistered []
 	return snap
 }
 
-// sessionFor matches a live session to a project by the tail of its cwd. The
-// board's paths are root-relative; a session reports an absolute cwd.
-func sessionFor(byCWD map[string]*session.Session, projectPath string) *session.Session {
-	for cwd, s := range byCWD {
-		if len(cwd) >= len(projectPath) && cwd[len(cwd)-len(projectPath):] == projectPath {
-			return s
+// mostUrgent picks the session that best represents a project with more than
+// one open session (this user routinely runs several concurrently, and more
+// than one can land in the same project), using the same ranking sessions is
+// sorted by: session.Urgency, then most recently active. Returns nil for a
+// project with no sessions.
+func mostUrgent(sessions []session.Session) *session.Session {
+	if len(sessions) == 0 {
+		return nil
+	}
+	best := 0
+	for i := 1; i < len(sessions); i++ {
+		if sessionLess(sessions[i], sessions[best]) {
+			best = i
 		}
 	}
-	return nil
+	return &sessions[best]
+}
+
+// sortSessions orders a flat session list the same way internal/session's own
+// Derive sorts its output: most urgent status first, then most recently
+// active, with SID as a final tiebreaker so the order is fully deterministic
+// (Derive never needs one because it sorts events by SID's original arrival
+// order first; grouping and re-flattening a map here loses that).
+func sortSessions(sessions []session.Session) {
+	sort.SliceStable(sessions, func(i, j int) bool {
+		return sessionLess(sessions[i], sessions[j])
+	})
+}
+
+// sessionLess reports whether a ranks ahead of b: lower session.Urgency
+// first, then more recent LastEventTS, then SID as a final, arbitrary but
+// stable tiebreaker.
+func sessionLess(a, b session.Session) bool {
+	ua, ub := session.Urgency(a.Status), session.Urgency(b.Status)
+	if ua != ub {
+		return ua < ub
+	}
+	if a.LastEventTS != b.LastEventTS {
+		return a.LastEventTS > b.LastEventTS
+	}
+	return a.SID < b.SID
 }
 
 // Attention is what the board opens on. It has three independent sources, and

@@ -23,8 +23,8 @@ func TestBuildAttachesHealthAndSession(t *testing.T) {
 			HasUpstream: true, Ahead: 1, LastActivityUnix: day(37),
 		}, "⑤ 最終レビュー・マージ前"),
 	}
-	sessions := []session.Session{
-		{SID: "s1", CWD: "/root/tools/projstat", Status: session.Blocked},
+	sessions := map[string][]session.Session{
+		"tools/projstat": {{SID: "s1", CWD: "/root/tools/projstat", Status: session.Blocked}},
 	}
 
 	snap := Build(projects, sessions, nil, nil, now)
@@ -158,6 +158,58 @@ func TestAttentionOrdersByPriorityThenSeverity(t *testing.T) {
 	got := Build(projects, nil, nil, annots, now).Attention()
 	if len(got) != 2 || got[0].Path != "b/atrisk" {
 		t.Errorf("order = %v, want an explicit priority to outrank severity", paths(got))
+	}
+}
+
+func TestBuildPicksMostUrgentSessionAndNilForNone(t *testing.T) {
+	projects := []model.Project{
+		project("a/multi", model.Signals{IsGitRepo: true, Branch: "main"}, "④ 実装中"),
+		project("b/none", model.Signals{IsGitRepo: true, Branch: "main"}, "④ 実装中"),
+	}
+	sessions := map[string][]session.Session{
+		"a/multi": {
+			{SID: "idle", Status: session.Idle, LastEventTS: now},
+			{SID: "blocked", Status: session.Blocked, LastEventTS: now - 10},
+		},
+	}
+
+	rows := Build(projects, sessions, nil, nil, now).Rows
+
+	var multi, none Row
+	for _, r := range rows {
+		switch r.Path {
+		case "a/multi":
+			multi = r
+		case "b/none":
+			none = r
+		}
+	}
+	if multi.Session == nil || multi.Session.SID != "blocked" {
+		t.Errorf("a/multi.Session = %+v, want the blocked (more urgent) session, not the idle one", multi.Session)
+	}
+	if none.Session != nil {
+		t.Errorf("b/none.Session = %+v, want nil for a project with no sessions", none.Session)
+	}
+}
+
+func TestBuildAttachesSessionsAlreadyResolvedByTheCaller(t *testing.T) {
+	// state has no opinion about how a session's cwd maps onto a project —
+	// that resolution is config.ResolveProject's job (worktree- and
+	// symlink-aware). This session's cwd shares no suffix at all with the
+	// project's path; it is attached purely because the caller already
+	// resolved it and keyed the map by the project's path.
+	projects := []model.Project{
+		project("tools/projstat", model.Signals{IsGitRepo: true, Branch: "main"}, "④ 実装中"),
+	}
+	sessions := map[string][]session.Session{
+		"tools/projstat": {
+			{SID: "s1", CWD: "/root/tools/projstat/.claude/worktrees/tui-dashboard", Status: session.Blocked},
+		},
+	}
+
+	rows := Build(projects, sessions, nil, nil, now).Rows
+	if len(rows) != 1 || rows[0].Session == nil || rows[0].Session.SID != "s1" {
+		t.Errorf("Rows = %+v, want the worktree session attached via the caller's resolution", rows)
 	}
 }
 

@@ -146,9 +146,9 @@ func runHealth(args []string, stdout, stderr io.Writer) int {
 
 	now := time.Now().Unix()
 	projects := board.Build(cfg, root, now)
-	live, statusByPath := sessionStatuses(root, cfg.Projects, now)
+	live, sessionsByPath := sessionsByProject(root, cfg.Projects, now)
 
-	report := buildHealthReport(projects, statusByPath, live, now, *all)
+	report := buildHealthReport(projects, sessionsByPath, live, now, *all)
 
 	if *asJSON {
 		enc := json.NewEncoder(stdout)
@@ -164,14 +164,17 @@ func runHealth(args []string, stdout, stderr io.Writer) int {
 	return 0
 }
 
-// sessionStatuses reads the event log and folds it into one representative
-// (most urgent) session status per project. Every failure here is
-// non-fatal — no state home, no event log directory, an unreadable segment —
-// they all yield an empty result rather than an error, so the health report
-// still renders. On a machine with no event log yet, live is legitimately 0;
-// that is the expected value, not a sign anything broke.
-func sessionStatuses(root string, projects []config.Project, now int64) (live int, byPath map[string]session.Status) {
-	byPath = map[string]session.Status{}
+// sessionsByProject reads the event log, derives every live session, and
+// groups them by the project each one resolves to. This is the one place
+// that does that resolution — via config.ResolveProject, which walks
+// worktrees and resolves symlinks — because internal/tui/state deliberately
+// has no opinion about it (see state.Build's doc comment). Every failure
+// here is non-fatal — no state home, no event log directory, an unreadable
+// segment — they all yield an empty result rather than an error, so the
+// health report still renders. On a machine with no event log yet, live is
+// legitimately 0; that is the expected value, not a sign anything broke.
+func sessionsByProject(root string, projects []config.Project, now int64) (live int, byPath map[string][]session.Session) {
+	byPath = map[string][]session.Session{}
 
 	home, err := paths.StateHome()
 	if err != nil {
@@ -184,41 +187,27 @@ func sessionStatuses(root string, projects []config.Project, now int64) (live in
 
 	derived := session.Derive(evs, now)
 	live = len(derived)
-	// session.Derive already sorts most-urgent first; the first session that
-	// resolves to a project is that project's representative status.
 	for _, s := range derived {
 		pc, ok := config.ResolveProject(s.CWD, root, projects)
 		if !ok {
 			continue
 		}
-		if _, exists := byPath[pc.Path]; !exists {
-			byPath[pc.Path] = s.Status
-		}
+		byPath[pc.Path] = append(byPath[pc.Path], s)
 	}
 	return live, byPath
 }
 
-// buildHealthReport is the pure core: given the board and the session status
-// per project, it builds a state.Snapshot, reads the Attention and Active
-// sections off it, and tallies coverage. It touches no filesystem and no
-// clock beyond the nowUnix it is handed, so tests can build projects as
-// literals.
+// buildHealthReport is the pure core: given the board and the sessions
+// already grouped by project, it builds a state.Snapshot, reads the
+// Attention and Active sections off it, and tallies coverage. It touches no
+// filesystem and no clock beyond the nowUnix it is handed, so tests can
+// build projects as literals.
 //
 // Health derivation, the three-source Attention selection, and the Active
 // filter all live in internal/tui/state now — this command used to carry its
 // own copy of all three, and two implementations of "what deserves
 // attention" would only ever drift apart.
-func buildHealthReport(projects []model.Project, statusByPath map[string]session.Status, liveSessions int, nowUnix int64, all bool) healthReport {
-	// state.Build matches a session to a project by comparing the session's
-	// cwd against the project's path (see state.sessionFor); it has no access
-	// to config.ResolveProject's symlink- and worktree-aware resolution. That
-	// resolution already happened in sessionStatuses, so each synthetic
-	// session's cwd is set to exactly the project path it resolved to, which
-	// makes state's own matching trivially exact.
-	sessions := make([]session.Session, 0, len(statusByPath))
-	for path, status := range statusByPath {
-		sessions = append(sessions, session.Session{CWD: path, Status: status})
-	}
+func buildHealthReport(projects []model.Project, sessions map[string][]session.Session, liveSessions int, nowUnix int64, all bool) healthReport {
 	// DocNotUpdated is a Stop-hook-time fact ("work landed without a doc
 	// update") that is not reconstructable from the stored event log, so
 	// state.Build never sets it here — never true, never a false positive.

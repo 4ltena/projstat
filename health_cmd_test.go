@@ -60,12 +60,12 @@ func TestBuildHealthReportAttentionSelection(t *testing.T) {
 	}
 
 	projects := []model.Project{offTrack, atRisk, dormantNeverPushed, dormantTooFewCommits, onTrack, unknown}
-	statuses := map[string]session.Status{
-		"off-track-proj": session.Failed,
-		"at-risk-proj":   session.Blocked,
+	sessions := map[string][]session.Session{
+		"off-track-proj": {{Status: session.Failed}},
+		"at-risk-proj":   {{Status: session.Blocked}},
 	}
 
-	report := buildHealthReport(projects, statuses, 2, testNow, false)
+	report := buildHealthReport(projects, sessions, 2, testNow, false)
 
 	if len(report.Attention) != 3 {
 		var got []string
@@ -111,11 +111,11 @@ func TestBuildHealthReportAttentionRecencySort(t *testing.T) {
 		Path: "off-track-newer", SubStage: classify.SubImpl,
 		Signals: model.Signals{IsGitRepo: true, Branch: "main", LastActivityUnix: testDay(1)},
 	}
-	statuses := map[string]session.Status{
-		"off-track-older": session.Failed,
-		"off-track-newer": session.Failed,
+	sessions := map[string][]session.Session{
+		"off-track-older": {{Status: session.Failed}},
+		"off-track-newer": {{Status: session.Failed}},
 	}
-	report := buildHealthReport([]model.Project{older, newer}, statuses, 0, testNow, false)
+	report := buildHealthReport([]model.Project{older, newer}, sessions, 0, testNow, false)
 	if len(report.Attention) != 2 {
 		t.Fatalf("Attention has %d rows, want 2", len(report.Attention))
 	}

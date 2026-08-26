@@ -96,7 +96,7 @@ func Derive(evs []event.Event, now int64) []Session {
 		out = append(out, a.Session)
 	}
 	sort.SliceStable(out, func(i, j int) bool {
-		ui, uj := urgency(out[i].Status), urgency(out[j].Status)
+		ui, uj := Urgency(out[i].Status), Urgency(out[j].Status)
 		if ui != uj {
 			return ui < uj
 		}
@@ -181,7 +181,12 @@ func finish(a *acc, now int64) {
 	}
 }
 
-func urgency(s Status) int {
+// Urgency ranks a Status for ordering sessions or picking one to represent
+// several: lower is more urgent. Exported so other packages that need to rank
+// or pick among sessions (e.g. internal/tui/state, choosing one session to
+// represent a project with several open) use this ranking rather than
+// inventing a second one that could drift from Derive's own sort.
+func Urgency(s Status) int {
 	switch s {
 	case Blocked:
 		return 0
