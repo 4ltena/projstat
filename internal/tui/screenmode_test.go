@@ -6,11 +6,10 @@ import (
 	"github.com/4ltena/projstat/internal/tui/state"
 )
 
-// stubContext is a minimal Context used only by this package's tests. Task
-// 12 defines its own stubContext for wiring app.go; at the time this file
-// was written no such type existed anywhere in internal/tui, so this one is
-// it. If Task 12 lands a second one, the two need to be reconciled (reuse
-// this one, or rename) rather than left as a duplicate.
+// stubContext is a minimal Context, shared by every _test.go file in this
+// package (layout_test.go and panel_test.go both use stub() below rather
+// than declaring their own — Task 12 found this one already here and reused
+// it instead of leaving two definitions to drift).
 type stubContext struct {
 	key string
 }
