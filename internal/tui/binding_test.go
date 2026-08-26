@@ -192,6 +192,56 @@ func TestBindingSetRejectsSameKeyInDifferentCtrlSpellings(t *testing.T) {
 	}
 }
 
+// TestKeyNameHandlesPlainRuneKeys is the test that would have caught the
+// gap MatchKey's own suite never exercised: every existing MatchKey test
+// calls it with a literal string like "j", never with a real event. A
+// plainly-typed "j" arrives as KeyRune with no entry in tcell's own
+// KeyNames table, so EventKey.Name() alone returns "Rune[j]" — a Binding
+// declared "j" (as every side panel's j/k movement is) would silently never
+// fire against a real keypress. KeyName is what a caller must use instead.
+func TestKeyNameHandlesPlainRuneKeys(t *testing.T) {
+	for _, r := range []rune{'j', 'k', 'q', 's', 'a', '1', '4', '+', '_'} {
+		ev := tcell.NewEventKey(tcell.KeyRune, r, tcell.ModNone)
+		if got := KeyName(ev); got != string(r) {
+			t.Errorf("KeyName(rune %q) = %q, want %q", r, got, string(r))
+		}
+	}
+}
+
+// TestKeyNameHandlesNamedKeys covers the keys that DO have a KeyNames table
+// entry, where Name() already returns the right thing — KeyName must not
+// change that.
+func TestKeyNameHandlesNamedKeys(t *testing.T) {
+	cases := []struct {
+		key  tcell.Key
+		mod  tcell.ModMask
+		want string
+	}{
+		{tcell.KeyDown, tcell.ModNone, "Down"},
+		{tcell.KeyUp, tcell.ModNone, "Up"},
+		{tcell.KeyTab, tcell.ModNone, "Tab"},
+		{tcell.KeyBacktab, tcell.ModNone, "Backtab"},
+		{tcell.KeyCtrlC, tcell.ModCtrl, "Ctrl+C"},
+	}
+	for _, c := range cases {
+		ev := tcell.NewEventKey(c.key, 0, c.mod)
+		if got := KeyName(ev); got != c.want {
+			t.Errorf("KeyName(%v) = %q, want %q", c.key, got, c.want)
+		}
+	}
+}
+
+// TestKeyNameMatchesBindingsForARealRuneEvent is the end-to-end version:
+// a Binding declared "j" must actually match a constructed real keypress
+// via KeyName, not merely via the bare string MatchKey's other tests use.
+func TestKeyNameMatchesBindingsForARealRuneEvent(t *testing.T) {
+	b := Binding{Keys: []string{"j", "Down"}}
+	ev := tcell.NewEventKey(tcell.KeyRune, 'j', tcell.ModNone)
+	if !MatchKey(b, KeyName(ev)) {
+		t.Errorf("a real 'j' keypress should match a Binding declared with \"j\"")
+	}
+}
+
 func TestBindingSetRejectsPartialKeyOverlap(t *testing.T) {
 	set := BindingSet{
 		{Keys: []string{"j", "Down"}, Description: "next"},

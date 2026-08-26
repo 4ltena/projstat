@@ -3,6 +3,8 @@ package tui
 import (
 	"fmt"
 	"strings"
+
+	"github.com/gdamore/tcell/v2"
 )
 
 // Binding is one key and what it does, declared as data so the bottom bar and
@@ -72,6 +74,29 @@ func MatchKey(b Binding, name string) bool {
 		}
 	}
 	return false
+}
+
+// KeyName is the canonical string an incoming *tcell.EventKey matches against
+// a Binding's declared Keys — the one piece missing before app.go could wire
+// real key events at all.
+//
+// A Binding is declared by name — "j", "Down", "Ctrl+C" — and those names are
+// exactly what EventKey.Name() returns for anything with an entry in
+// tcell's own KeyNames table: arrows, Tab, Backtab, Ctrl-anything, Enter,
+// Esc. But KeyNames has no entry for a plain, unmodified letter, digit, or
+// symbol — j, k, q, s, a, 1 through 4, +, _, every single-character key this
+// board binds — so Name() falls through to its own "no name" branch and
+// returns "Rune[j]" instead of "j". A Binding declared "j" would then never
+// match a real (or simulated) keypress of the letter j; it would just look
+// like it worked because MatchKey's own tests call it with the literal
+// string "j" directly, never with a constructed event. This function is what
+// closes that gap: for a KeyRune event, the rune itself IS the name; for
+// everything else, tcell's own Name() already gets it right.
+func KeyName(ev *tcell.EventKey) string {
+	if ev.Key() == tcell.KeyRune {
+		return string(ev.Rune())
+	}
+	return ev.Name()
 }
 
 // canonicalKey normalizes the one spelling ambiguity tcell itself produces:
