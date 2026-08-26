@@ -161,6 +161,31 @@ func TestAttentionOrdersByPriorityThenSeverity(t *testing.T) {
 	}
 }
 
+// TestAttentionOrdersPinnedAboveThePriorityTier covers sortRows's top tier,
+// which nothing else in the suite exercises: Pinned must outrank an explicit
+// Priority, not just the severity tier below it.
+func TestAttentionOrdersPinnedAboveThePriorityTier(t *testing.T) {
+	projects := []model.Project{
+		project("a/offtrack", model.Signals{
+			IsGitRepo: true, Branch: "main", HasUpstream: false,
+			CommitCount: 40, LastActivityUnix: day(3),
+		}, "④ 実装中"),
+		project("b/atrisk", model.Signals{
+			IsGitRepo: true, Branch: "feat/x", OnFeatureBranch: true, Dirty: true,
+			HasUpstream: true, LastActivityUnix: day(20),
+		}, "④ 実装中"),
+	}
+	annots := map[string]model.Annotation{
+		"a/offtrack": {Priority: 3},
+		"b/atrisk":   {Pinned: true},
+	}
+
+	got := Build(projects, nil, nil, annots, now).Attention()
+	if len(got) != 2 || got[0].Path != "b/atrisk" {
+		t.Errorf("order = %v, want the pinned low-priority row to outrank the unpinned high-priority row", paths(got))
+	}
+}
+
 func TestBuildPicksMostUrgentSessionAndNilForNone(t *testing.T) {
 	projects := []model.Project{
 		project("a/multi", model.Signals{IsGitRepo: true, Branch: "main"}, "④ 実装中"),
