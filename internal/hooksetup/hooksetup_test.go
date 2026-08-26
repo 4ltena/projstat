@@ -52,14 +52,96 @@ func TestMergeAddsOurEntries(t *testing.T) {
 	if n := Installed(out); n != 11 {
 		t.Fatalf("Installed = %d, want 11:\n%s", n, out)
 	}
-	// Notification の4種は args で区別される。command 文字列だけでは重複排除される。
+	// Notification の4種は command 文字列末尾の --mtype= で区別される。
 	for _, m := range []string{"permission_prompt", "idle_prompt", "agent_needs_input", "elicitation_dialog"} {
 		if !strings.Contains(string(out), m) {
 			t.Fatalf("missing Notification matcher %q:\n%s", m, out)
 		}
 	}
-	if !strings.Contains(string(out), `"async": true`) && !strings.Contains(string(out), `"async":true`) {
-		t.Fatalf("hooks must be async so they never block Claude:\n%s", out)
+	// The fix itself: no separate "args" array, no "async" field. Every
+	// working hook in the file uses shell form and runs synchronously.
+	if strings.Contains(string(out), `"args"`) {
+		t.Fatalf("\"args\" must not appear; arguments belong inside \"command\":\n%s", out)
+	}
+	if strings.Contains(string(out), `"async"`) {
+		t.Fatalf("\"async\" must not appear; our hooks run synchronously like every other working hook:\n%s", out)
+	}
+	// Every entry carries "matcher", "" included, never omitted.
+	if !strings.Contains(string(out), `"matcher": ""`) && !strings.Contains(string(out), `"matcher":""`) {
+		t.Fatalf("events with no matcher must still emit \"matcher\": \"\" explicitly:\n%s", out)
+	}
+}
+
+// TestEntryCommandsAreShellForm is the actual fix, checked precisely: every
+// entry folds its --event/--mtype flags into the "command" string itself
+// (shell form, like every other working hook in the file), carries an
+// explicit "matcher" ("" for the events that don't discriminate by one),
+// and drops "args"/"async" entirely.
+func TestEntryCommandsAreShellForm(t *testing.T) {
+	b, err := DesiredJSON("/path/to/projstat")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var top struct {
+		Hooks map[string][]entry `json:"hooks"`
+	}
+	if err := json.Unmarshal(b, &top); err != nil {
+		t.Fatal(err)
+	}
+
+	single := map[string]string{
+		"SessionStart":     "/path/to/projstat hook --event=SessionStart",
+		"UserPromptSubmit": "/path/to/projstat hook --event=UserPromptSubmit",
+		"PreToolUse":       "/path/to/projstat hook --event=PreToolUse",
+		"PostToolUse":      "/path/to/projstat hook --event=PostToolUse",
+		"Stop":             "/path/to/projstat hook --event=Stop",
+		"StopFailure":      "/path/to/projstat hook --event=StopFailure",
+		"SessionEnd":       "/path/to/projstat hook --event=SessionEnd",
+	}
+	for ev, want := range single {
+		entries := top.Hooks[ev]
+		if len(entries) != 1 || len(entries[0].Hooks) != 1 {
+			t.Fatalf("%s: got %+v, want exactly 1 entry with 1 hook", ev, entries)
+		}
+		if entries[0].Matcher != "" {
+			t.Errorf("%s: matcher = %q, want \"\"", ev, entries[0].Matcher)
+		}
+		if got := entries[0].Hooks[0].Command; got != want {
+			t.Errorf("%s: command = %q, want %q", ev, got, want)
+		}
+		if entries[0].Hooks[0].Timeout != 5 {
+			t.Errorf("%s: timeout = %d, want 5", ev, entries[0].Hooks[0].Timeout)
+		}
+	}
+
+	wantNotification := map[string]string{
+		"permission_prompt":  "/path/to/projstat hook --event=Notification --mtype=permission_prompt",
+		"idle_prompt":        "/path/to/projstat hook --event=Notification --mtype=idle_prompt",
+		"agent_needs_input":  "/path/to/projstat hook --event=Notification --mtype=agent_needs_input",
+		"elicitation_dialog": "/path/to/projstat hook --event=Notification --mtype=elicitation_dialog",
+	}
+	notif := top.Hooks["Notification"]
+	if len(notif) != 4 {
+		t.Fatalf("Notification: got %d entries, want 4", len(notif))
+	}
+	seen := map[string]bool{}
+	for _, e := range notif {
+		want, ok := wantNotification[e.Matcher]
+		if !ok {
+			t.Fatalf("unexpected Notification matcher %q", e.Matcher)
+		}
+		seen[e.Matcher] = true
+		if len(e.Hooks) != 1 {
+			t.Fatalf("Notification[%s]: got %d hooks, want 1", e.Matcher, len(e.Hooks))
+		}
+		if got := e.Hooks[0].Command; got != want {
+			t.Errorf("Notification[%s]: command = %q, want %q", e.Matcher, got, want)
+		}
+	}
+	for m := range wantNotification {
+		if !seen[m] {
+			t.Errorf("missing Notification matcher %q", m)
+		}
 	}
 }
 
@@ -100,6 +182,181 @@ func TestRemoveLeavesForeignHooksAlone(t *testing.T) {
 	}
 	if !strings.Contains(string(out), "agent-watchdog.sh") {
 		t.Fatalf("uninstall destroyed the watchdog hook:\n%s", out)
+	}
+}
+
+// oldShapeExisting mirrors exactly what pre-fix hooksetup wrote: a separate
+// "args" array, an always-present "async": true, and "matcher" omitted
+// entirely for events that don't use one. This is the literal shape sitting
+// in the user's real settings.json today, silently rejected by Claude Code,
+// grafted next to the same two foreign hooks TestMerge*/TestRemove* above
+// use. Merge/Remove must still recognize and correctly replace/uninstall it.
+const oldShapeExisting = `{
+  "model": "opus",
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash",
+        "if": "Bash(git *)",
+        "hooks": [{ "type": "command", "command": "~/.claude/hooks/git-push-guard.sh" }]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/path/to/projstat hook",
+            "args": ["--event=PreToolUse"],
+            "async": true,
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "StopFailure": [
+      { "hooks": [{ "type": "command", "command": "~/.claude/hooks/agent-watchdog.sh" }] },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/path/to/projstat hook",
+            "args": ["--event=StopFailure"],
+            "async": true,
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/path/to/projstat hook",
+            "args": ["--event=SessionStart"],
+            "async": true,
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "Notification": [
+      {
+        "matcher": "permission_prompt",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/path/to/projstat hook",
+            "args": ["--event=Notification", "--mtype=permission_prompt"],
+            "async": true,
+            "timeout": 5
+          }
+        ]
+      }
+    ]
+  }
+}`
+
+func TestMergeReplacesOldShapeEntries(t *testing.T) {
+	out, err := Merge([]byte(oldShapeExisting), "/path/to/projstat")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := Installed(out); n != 11 {
+		t.Fatalf("Installed = %d, want 11 (old-shape entries not replaced 1:1):\n%s", n, out)
+	}
+	if strings.Contains(string(out), `"args"`) {
+		t.Fatalf("old-shape \"args\" key survived Merge:\n%s", out)
+	}
+	if strings.Contains(string(out), `"async"`) {
+		t.Fatalf("old-shape \"async\" key survived Merge:\n%s", out)
+	}
+	if !strings.Contains(string(out), "git-push-guard.sh") || !strings.Contains(string(out), `"if"`) {
+		t.Fatalf("a foreign PreToolUse entry sitting next to an old-shape one was destroyed:\n%s", out)
+	}
+	if !strings.Contains(string(out), "agent-watchdog.sh") {
+		t.Fatalf("a foreign StopFailure entry sitting next to an old-shape one was destroyed:\n%s", out)
+	}
+	if !strings.Contains(string(out), `"model": "opus"`) && !strings.Contains(string(out), `"model":"opus"`) {
+		t.Fatalf("unrelated top-level settings were destroyed:\n%s", out)
+	}
+}
+
+func TestRemoveOldShapeEntries(t *testing.T) {
+	out, err := Remove([]byte(oldShapeExisting))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := Installed(out); n != 0 {
+		t.Fatalf("Remove left %d old-shape entries behind:\n%s", n, out)
+	}
+	if !strings.Contains(string(out), "git-push-guard.sh") || !strings.Contains(string(out), `"if"`) {
+		t.Fatalf("Remove destroyed a foreign PreToolUse entry sitting next to an old-shape one:\n%s", out)
+	}
+	if !strings.Contains(string(out), "agent-watchdog.sh") {
+		t.Fatalf("Remove destroyed a foreign StopFailure entry sitting next to an old-shape one:\n%s", out)
+	}
+}
+
+// TestIsOursRecognizesOldNewUnquotedAndNewQuotedShapes is the ownership-
+// detection guarantee the shell-quoting change must not break: an existing
+// entry, in any of these three shapes, must still be found by isOurs (and
+// therefore by Installed/Merge/Remove), or a user's existing entries could
+// never be replaced or uninstalled.
+func TestIsOursRecognizesOldNewUnquotedAndNewQuotedShapes(t *testing.T) {
+	cases := []struct {
+		name string
+		raw  string
+	}{
+		{
+			name: "old shape: args+async, no matcher",
+			raw:  `{"hooks":[{"type":"command","command":"/path/to/projstat hook","args":["--event=Stop"],"async":true,"timeout":5}]}`,
+		},
+		{
+			name: "new shape: unquoted exe, args folded into command",
+			raw:  `{"matcher":"","hooks":[{"type":"command","command":"/path/to/projstat hook --event=Stop","timeout":5}]}`,
+		},
+		{
+			name: "new shape: single-quoted exe (path contains a space)",
+			raw:  `{"matcher":"","hooks":[{"type":"command","command":"'/path with spaces/projstat' hook --event=Stop","timeout":5}]}`,
+		},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			if !isOurs(json.RawMessage(c.raw)) {
+				t.Fatalf("isOurs(%s) = false, want true", c.raw)
+			}
+		})
+	}
+}
+
+// TestShellQuotingOfSpacedExecutable covers the end-to-end path: an
+// executable path with a space must be quoted in the written command (an
+// unquoted space would split the path into two shell words when Claude Code
+// runs it), and that quoted command must still be found by
+// Installed/RegisteredCommands/Remove.
+func TestShellQuotingOfSpacedExecutable(t *testing.T) {
+	exe := "/Users/kn/My Apps/projstat"
+	out, err := Merge([]byte(`{}`), exe)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := Installed(out); n != 11 {
+		t.Fatalf("Installed = %d, want 11 for a spaced executable path:\n%s", n, out)
+	}
+	wantQuoted := `'` + exe + `' hook --event=Stop`
+	if !strings.Contains(string(out), wantQuoted) {
+		t.Fatalf("spaced executable path was not single-quoted in the written command (want to find %q):\n%s", wantQuoted, out)
+	}
+	cmds := RegisteredCommands(out)
+	if len(cmds) != 1 || cmds[0] != exe+" hook" {
+		t.Fatalf("RegisteredCommands = %v, want exactly [%q] (unquoted, arguments stripped)", cmds, exe+" hook")
+	}
+	removed, err := Remove(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := Installed(removed); n != 0 {
+		t.Fatalf("Remove left %d quoted entries behind:\n%s", n, removed)
 	}
 }
 

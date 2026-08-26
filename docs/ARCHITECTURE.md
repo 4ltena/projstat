@@ -186,7 +186,11 @@ Claude Code の動作そのものを壊す。
 
 入力は stdin の JSON で、`io.LimitReader` により 1 MiB で打ち切る。イベント名はペイロードの
 `hook_event_name` ではなく `--event` フラグから取る。サブエージェント（`agent_id` を持つ
-ペイロード）は記録しない。`settings.json` へ登録するエントリは `async: true`、`timeout: 5`。
+ペイロード）は記録しない。`settings.json` へ登録するエントリは常に `matcher`（`Notification`
+以外は `""`）を持ち、実行ファイルと `--event`/`--mtype` を1本の `command` 文字列（シェル形式）
+にまとめ、`timeout: 5` で同期実行する。`args`/`async` フィールドは使わない — 同じファイル内で
+実際に動いている他のフックと同じ形にすることが、何ヶ月も一度も発火しなかった不具合の修正
+そのものである。
 
 ### イベントストア (`internal/eventstore`)
 

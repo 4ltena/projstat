@@ -370,6 +370,13 @@ func hookExe() string {
 // Rather than write something we cannot take back, fall back to the PATH name.
 // A binary named projstat — the only one an installed copy ever has — is
 // returned unchanged, absolute path and all.
+//
+// This check runs on exe before hooksetup builds the written command, so it
+// never sees the shell quoting hooksetup.entry adds for a path containing a
+// space — the plain CommandPrefix substring check is correct here regardless
+// (the quote, if any, lands after this check, between exe and " hook").
+// hooksetup's own ownership detection (isOurs/RegisteredCommands) is the one
+// that has to tolerate that quoting, once the command is actually written.
 func ownable(exe string) string {
 	if strings.Contains(exe+" hook", hooksetup.CommandPrefix) {
 		return exe
