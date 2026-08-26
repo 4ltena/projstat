@@ -13,6 +13,7 @@ import (
 	"github.com/4ltena/projstat/internal/model"
 	"github.com/4ltena/projstat/internal/session"
 	"github.com/4ltena/projstat/internal/tui/state"
+	"github.com/rivo/uniseg"
 )
 
 // ProjectList renders one line per row, each exactly w columns wide.
@@ -286,7 +287,15 @@ func nextActionRows(lines []string, w int) []string {
 	return out
 }
 
-// wrap breaks a line at column boundaries, counting full-width runes as two.
+// wrap breaks a line at column boundaries, advancing a grapheme cluster at a
+// time rather than a rune at a time — the same reason truncate() does, and
+// for the same class of bug: a ZWJ family emoji sums to 4x its actual
+// on-screen width if its four code points are measured individually instead
+// of as the one cluster they render as (a flag emoji's regional-indicator
+// pair sums to 2x). Measuring per rune doesn't currently visibly split a
+// cluster across rows — the overcounting happens to push whole clusters to
+// the next row instead — but it wraps well before it needs to, and it is one
+// edit away from actually splitting one.
 func wrap(s string, w int) []string {
 	if Width(s) <= w {
 		return []string{Pad(s, w)}
@@ -294,15 +303,17 @@ func wrap(s string, w int) []string {
 	var out []string
 	var b strings.Builder
 	used := 0
-	for _, r := range s {
-		rw := Width(string(r))
-		if used+rw > w {
+	rest := s
+	for rest != "" {
+		cluster, remainder, width, _ := uniseg.FirstGraphemeClusterInString(rest, -1)
+		if used+width > w {
 			out = append(out, Pad(b.String(), w))
 			b.Reset()
 			used = 0
 		}
-		b.WriteRune(r)
-		used += rw
+		b.WriteString(cluster)
+		used += width
+		rest = remainder
 	}
 	if b.Len() > 0 {
 		out = append(out, Pad(b.String(), w))

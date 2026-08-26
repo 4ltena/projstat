@@ -46,6 +46,52 @@ func TestHealthMarkIsOneColumnWide(t *testing.T) {
 	}
 }
 
+// TestWrapMeasuresGraphemeClustersNotRunes guards against wrap() reverting
+// to per-rune width accounting. A ZWJ family emoji (man+ZWJ+woman+ZWJ+girl+
+// ZWJ+boy) renders as one 2-column cluster, but summed rune by rune — each
+// of the four people code points plus two invisible ZWJs — it comes to 8
+// columns, 4x over. A flag emoji (two regional-indicator code points) is
+// one 2-column cluster but sums to 4, 2x over. Rune-width accounting
+// doesn't currently split a cluster across rows (the overcount just wraps
+// early), but it does wrap well before it needs to, which this test catches
+// directly by counting rows.
+func TestWrapMeasuresGraphemeClustersNotRunes(t *testing.T) {
+	family := "\U0001F468‍\U0001F469‍\U0001F467‍\U0001F466" // 👨‍👩‍👧‍👦
+	flag := "\U0001F1EF\U0001F1F5"                                        // 🇯🇵
+
+	for _, seq := range []struct {
+		name    string
+		cluster string
+	}{
+		{"ZWJ family emoji", family},
+		{"flag emoji", flag},
+	} {
+		t.Run(seq.name, func(t *testing.T) {
+			if got := Width(seq.cluster); got != 2 {
+				t.Fatalf("test setup: Width(%s) = %d, want 2", seq.name, got)
+			}
+			for _, w := range []int{24, 40, 80} {
+				n := w // n clusters of width 2 is exactly 2w columns: two full rows, no remainder.
+				s := strings.Repeat(seq.cluster, n)
+				rows := wrap(s, w)
+				if len(rows) != 2 {
+					t.Errorf("w=%d: wrap produced %d rows for %d columns of true content, want 2 (rune-width accounting overcounts and wraps far earlier)", w, len(rows), n*2)
+				}
+				var rebuilt strings.Builder
+				for i, row := range rows {
+					if Width(row) != w {
+						t.Errorf("w=%d row %d: width = %d, want %d: %q", w, i, Width(row), w, row)
+					}
+					rebuilt.WriteString(strings.TrimRight(row, " "))
+				}
+				if rebuilt.String() != s {
+					t.Errorf("w=%d: wrapped rows do not reconstruct the input — a cluster was split, dropped, or duplicated", w)
+				}
+			}
+		})
+	}
+}
+
 func TestProjectListGolden(t *testing.T) {
 	rows := goldenRows()
 	for _, w := range []int{40, 80} {
