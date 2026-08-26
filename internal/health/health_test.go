@@ -146,7 +146,7 @@ func TestDerive(t *testing.T) {
 			in: Input{Signals: model.Signals{
 				IsGitRepo: true, Branch: "main", HasUpstream: true,
 				LastActivityUnix: day(1),
-				Doc: model.DocInfo{Source: "docs/superpowers/CURRENT.md", UpdatedUnix: day(1)},
+				Doc:              model.DocInfo{Source: "docs/superpowers/CURRENT.md", UpdatedUnix: day(1)},
 			}},
 			want: OnTrack,
 		},
