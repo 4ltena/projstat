@@ -70,9 +70,17 @@ func (p *Projects) Bindings() BindingSet {
 	// and p.filter meaning "a confirmed Ctrl+S filter" — never both at once
 	// contending for the same press, since escHandler always prefers a live
 	// search when both happen to be true (see its own doc comment).
+	//
+	// Description is rewritten alongside Handler: the shared entry
+	// (panel_list.go's searchBindings) only ever says "clear search", which
+	// would leave the ? screen — the one place a user would look for what
+	// this now does — telling them Esc does less than it actually does on
+	// this one panel. Only this copy changes; the other three panels still
+	// get the shared, single-duty description.
 	for i, b := range bs {
 		if len(b.Keys) == 1 && b.Keys[0] == "Esc" {
 			bs[i].Handler = p.escHandler
+			bs[i].Description = "clear search/filter"
 		}
 	}
 	return bs

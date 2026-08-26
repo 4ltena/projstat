@@ -298,6 +298,36 @@ func TestEscClearsAConfirmedFilterWhenNotSearching(t *testing.T) {
 	}
 }
 
+// TestProjectsEscDescriptionCoversBothDuties guards a review finding: the
+// previous fix rewrote Esc's Handler on Projects to escHandler (clear a
+// search, or a filter when no search is running) but left its Description
+// as the shared "clear search" panel_list.go's searchBindings declares for
+// every other panel — so the ? screen, the one place a user would look to
+// learn Esc now also clears a confirmed filter here, told them the wrong
+// thing. Projects' own entry must say more; the other three panels must
+// keep the original, single-duty text panel_list.go declares.
+func TestProjectsEscDescriptionCoversBothDuties(t *testing.T) {
+	descOf := func(bs BindingSet) string {
+		for _, b := range bs {
+			if MatchKey(b, "Esc") {
+				return b.Description
+			}
+		}
+		return ""
+	}
+
+	got := descOf(NewProjects().Bindings())
+	if got == "clear search" || !strings.Contains(got, "filter") {
+		t.Errorf("Projects' Esc description = %q, want it to mention the filter duty too", got)
+	}
+
+	for _, bs := range []BindingSet{NewAttention().Bindings(), NewSessions().Bindings(), NewTasks().Bindings()} {
+		if got := descOf(bs); got != "clear search" {
+			t.Errorf("a panel with no filter should keep the shared description, got %q", got)
+		}
+	}
+}
+
 // TestFooterStaysExactlyTheGivenWidthWithJapaneseInput covers the brief's
 // own width rule (render.Width, not bytes or runes — the board renders
 // Japanese from real project documents) for the one new render surface this
