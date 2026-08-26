@@ -226,23 +226,48 @@ func TestCursorMovesAndTheMainPanelReflectsIt(t *testing.T) {
 		t.Errorf("main panel did not switch to the second attention row's detail:\n%s", after)
 	}
 
-	// Switch focus to Projects (panel 2). Both fixture rows also pass
-	// Active()'s filter, and severity sorts "tools/projstat" (off-track)
-	// ahead of "school/atrisk" (at-risk) there too, so Projects' own cursor
-	// starts on "tools/projstat" — a *different* row than Attention was
-	// just showing ("school/atrisk", after the j above). If Main carried
-	// its own selection instead of reflecting whichever panel now has
-	// focus, it would stay on Attention's row here instead of jumping back.
-	if got := d.projects.Selected(); got != "tools/projstat" {
-		t.Fatalf("Projects panel's initial selection = %q, want %q (test fixture assumption broke)", got, "tools/projstat")
+	// Both fixture rows also pass Active()'s filter, so Projects' own
+	// cursor starts on whichever one Active() (pinned/priority/recency —
+	// see state.SortRowsByRecency) sorts first; this test does not assume
+	// which, since that ordering is not this test's concern and has already
+	// changed once. detailFingerprint maps a row's path to the one
+	// substring in its Detail block that identifies it uniquely.
+	detailFingerprint := map[string]string{
+		"tools/projstat": "waiting on a merge decision for 37 days",
+		"school/atrisk":  "uncommitted work on feat/x for 20 days",
 	}
+	otherPath := map[string]string{
+		"tools/projstat": "school/atrisk",
+		"school/atrisk":  "tools/projstat",
+	}
+
+	// Switch focus to Projects (panel 2). If Main carried its own selection
+	// instead of reflecting whichever panel now has focus, it would still
+	// show school/atrisk (Attention's row after the j above) regardless of
+	// what Projects' own cursor is on.
 	press(app, d, '2')
-	viaProjects := mainText()
-	if strings.Contains(viaProjects, "uncommitted work on feat/x for 20 days") {
-		t.Errorf("main panel kept Attention's old selection after switching focus to Projects:\n%s", viaProjects)
+	firstPath := d.projects.Selected()
+	firstWant, ok := detailFingerprint[firstPath]
+	if !ok {
+		t.Fatalf("Projects panel's initial selection = %q, not one of the two fixture rows", firstPath)
 	}
-	if !strings.Contains(viaProjects, "waiting on a merge decision for 37 days") {
-		t.Errorf("main panel did not switch to Projects' own selection (tools/projstat):\n%s", viaProjects)
+	viaProjects := mainText()
+	if !strings.Contains(viaProjects, firstWant) {
+		t.Errorf("main panel did not switch to Projects' own selection (%s):\n%s", firstPath, viaProjects)
+	}
+
+	// Move Projects' own cursor (now focused) and confirm Main tracks that
+	// move too, conclusively ruling out the first switch having been a
+	// one-off snapshot rather than a live reflection.
+	press(app, d, 'j')
+	secondPath := otherPath[firstPath]
+	secondWant := detailFingerprint[secondPath]
+	viaProjectsMoved := mainText()
+	if strings.Contains(viaProjectsMoved, firstWant) {
+		t.Errorf("main panel did not follow Projects' own cursor moving (still showing %s):\n%s", firstPath, viaProjectsMoved)
+	}
+	if !strings.Contains(viaProjectsMoved, secondWant) {
+		t.Errorf("main panel did not switch to Projects' second row (%s):\n%s", secondPath, viaProjectsMoved)
 	}
 }
 

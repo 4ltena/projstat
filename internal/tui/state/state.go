@@ -177,7 +177,7 @@ func (s Snapshot) Active() []Row {
 		}
 		out = append(out, r)
 	}
-	SortRows(out)
+	SortRowsByRecency(out)
 	return out
 }
 
@@ -185,12 +185,13 @@ func (s Snapshot) Active() []Row {
 // most recently touched. An operator's explicit priority outranks anything
 // derived: they know something the signals do not.
 //
-// Exported so a caller building its own view over Snapshot.Rows — health_cmd.go's
-// -all, which shows every row rather than Attention's or Active's filtered
-// subset — can rank it the same way Attention and Active do, without
-// maintaining a second copy of a rule that encodes real decisions (pinned
-// above priority, priority above derived severity) and would drift from this
-// one.
+// This is Attention()'s ranking, not Active()'s (see SortRowsByRecency):
+// severity is the entire reason a triage list exists. Exported so a caller
+// building its own view over Snapshot.Rows — health_cmd.go's -all, which
+// shows every row rather than Attention's or Active's filtered subset — can
+// rank it the same way Attention does, without maintaining a second copy of
+// a rule that encodes real decisions (pinned above priority, priority above
+// derived severity) and would drift from this one.
 func SortRows(rows []Row) {
 	sort.SliceStable(rows, func(i, j int) bool {
 		a, b := rows[i], rows[j]
@@ -202,6 +203,26 @@ func SortRows(rows []Row) {
 		}
 		if a.Health.Level != b.Health.Level {
 			return severity(a.Health.Level) > severity(b.Health.Level)
+		}
+		return a.Signals.LastActivityUnix > b.Signals.LastActivityUnix
+	})
+}
+
+// SortRowsByRecency puts pinned first, then explicit priority, then the most
+// recently touched — no severity tier. This is Active()'s ranking: severity
+// is Attention's whole point, and for the two lists' overlapping members,
+// ranking Active by severity too just repeats Attention's own order in a
+// second panel. The user's own PROGRESS.md already orders both its "worked
+// on recently" and "all projects" tables by 最終コミット順 (recency), never
+// severity — this matches that convention rather than inventing a new one.
+func SortRowsByRecency(rows []Row) {
+	sort.SliceStable(rows, func(i, j int) bool {
+		a, b := rows[i], rows[j]
+		if a.Annotation.Pinned != b.Annotation.Pinned {
+			return a.Annotation.Pinned
+		}
+		if a.Annotation.Priority != b.Annotation.Priority {
+			return a.Annotation.Priority > b.Annotation.Priority
 		}
 		return a.Signals.LastActivityUnix > b.Signals.LastActivityUnix
 	})
