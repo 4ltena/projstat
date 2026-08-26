@@ -45,6 +45,8 @@ func main() {
 			os.Exit(runHealth(os.Args[2:], os.Stdout, os.Stderr))
 		case "audit":
 			os.Exit(runAudit(os.Args[2:], os.Stdout, os.Stderr))
+		case "tui":
+			os.Exit(runTUI(os.Args[2:], os.Stdout, os.Stderr))
 		}
 	}
 
