@@ -242,6 +242,86 @@ func TestKeyNameMatchesBindingsForARealRuneEvent(t *testing.T) {
 	}
 }
 
+// TestKeyNameKeepsModifiersOnRuneKeys is the regression test for the fourth
+// instance of this bug class: KeyName used to do string(ev.Rune()) for any
+// KeyRune event regardless of modifiers, so a real "Alt+j" keypress
+// collapsed to plain "j" — silently colliding with (and firing) whatever
+// plain "j" was bound to, rather than matching a distinct "Alt+j" binding.
+// Nothing binds Alt+ or Meta+ anything today, so this was not yet live, but
+// it is exactly the shape of bug that already hit Ctrl-C (spelling) and
+// Shift+Tab (rewritten to bare Backtab) once each.
+//
+// Cases use tcell.NewEventKey, the only public constructor — which does its
+// own normalization before an event exists at all, so the cases below are
+// not arbitrary: they're what NewEventKey actually produces, and each
+// comment says why.
+func TestKeyNameKeepsModifiersOnRuneKeys(t *testing.T) {
+	cases := []struct {
+		name string
+		r    rune
+		mod  tcell.ModMask
+		want string
+	}{
+		{"Alt+letter stays a KeyRune with the modifier intact", 'j', tcell.ModAlt, "Alt+j"},
+		// NewEventKey harmonizes a rune event carrying only ModShift back to
+		// ModNone ("Windows reports ModShift for shifted keys... let's
+		// harmonize this") — the rune itself already reflects a real shift
+		// (Shift+j produces the rune 'J', not 'j' plus a flag), so a
+		// standalone Shift+<rune> is not constructible at all, and "j" here
+		// is correct, not a gap.
+		{"bare Shift collapses to no modifier, by tcell's own design", 'j', tcell.ModShift, "j"},
+		// Ctrl+<letter> alone is special-cased inside NewEventKey itself: it
+		// rewrites Key() to a distinct KeyCtrlA..KeyCtrlZ constant rather
+		// than leaving it as KeyRune, so it never reaches KeyName's KeyRune
+		// branch at all — see TestKeyNameHandlesNamedKeys's Ctrl+C case for
+		// that path. A digit is untouched by that rewrite (it only matches
+		// 'a'-'z'/'A'-'Z'), so Ctrl+1 is the realistic case for this
+		// function's own rune-modifier branch.
+		{"Ctrl+digit stays a KeyRune (letters are rewritten to KeyCtrlX)", '1', tcell.ModCtrl, "Ctrl+1"},
+		{"two modifiers on a letter are not rewritten either way", 'j', tcell.ModAlt | tcell.ModCtrl, "Alt+Ctrl+j"},
+		{"no modifier", 'j', tcell.ModNone, "j"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			ev := tcell.NewEventKey(tcell.KeyRune, c.r, c.mod)
+			if got := KeyName(ev); got != c.want {
+				t.Errorf("KeyName(rune %q, mod %v) = %q, want %q", c.r, c.mod, got, c.want)
+			}
+		})
+	}
+}
+
+// TestCanonicalKeyNormalizesModifierOrder covers the "next hole" this bug
+// class predicts: a Binding declaring two or more modifiers in a different
+// order than KeyName ever actually produces must still match, the same way
+// "Ctrl-C" and "Ctrl+C" already do.
+func TestCanonicalKeyNormalizesModifierOrder(t *testing.T) {
+	if canonicalKey("Ctrl+Alt+x") != canonicalKey("Alt+Ctrl+x") {
+		t.Errorf("canonicalKey(%q) = %q, canonicalKey(%q) = %q, want equal",
+			"Ctrl+Alt+x", canonicalKey("Ctrl+Alt+x"), "Alt+Ctrl+x", canonicalKey("Alt+Ctrl+x"))
+	}
+
+	b := Binding{Keys: []string{"Ctrl+Alt+x"}}
+	ev := tcell.NewEventKey(tcell.KeyRune, 'x', tcell.ModAlt|tcell.ModCtrl)
+	if !MatchKey(b, KeyName(ev)) {
+		t.Errorf("a Binding declared %q should match a real Alt+Ctrl+x keypress declared in the other order", "Ctrl+Alt+x")
+	}
+}
+
+// TestCanonicalKeyLeavesThePlusKeyAlone guards the edge case
+// canonicalKey's modifier-reordering must not mangle: the literal "+" key
+// this board already binds (screen-mode cycling) splits into two empty
+// strings around its own "+", which is not a modifier+key combination.
+func TestCanonicalKeyLeavesThePlusKeyAlone(t *testing.T) {
+	if got := canonicalKey("+"); got != "+" {
+		t.Errorf(`canonicalKey("+") = %q, want "+" unchanged`, got)
+	}
+	ev := tcell.NewEventKey(tcell.KeyRune, '+', tcell.ModNone)
+	if got := KeyName(ev); got != "+" {
+		t.Errorf(`KeyName(rune '+') = %q, want "+"`, got)
+	}
+}
+
 func TestBindingSetRejectsPartialKeyOverlap(t *testing.T) {
 	set := BindingSet{
 		{Keys: []string{"j", "Down"}, Description: "next"},
