@@ -18,6 +18,9 @@ type GitInfo struct {
 	LastCommitUnix int64
 	Branch         string
 	Dirty          bool
+	Ahead          int
+	Behind         int
+	HasUpstream    bool
 }
 
 // gitTimeout bounds every git invocation. A wedged repository must degrade one
@@ -46,27 +49,70 @@ func git(dir string, args ...string) (string, bool) {
 	return strings.TrimSpace(string(out)), true
 }
 
-// ParseStatusV2 pulls the branch and the dirty flag out of
-// `git status --porcelain=v2 --branch` output.
+// StatusV2 is what `git status --porcelain=v2 --branch` tells us in one call.
+//
+// Ahead/Behind/HasUpstream come from header lines the old implementation threw
+// away. They cost no extra git process, which is what makes it worth reading
+// them here rather than running `rev-list --count @{u}..HEAD` per project.
+type StatusV2 struct {
+	Branch      string
+	Dirty       bool
+	Ahead       int
+	Behind      int
+	HasUpstream bool
+}
+
+// ParseStatusV2 pulls the branch, the dirty flag and the upstream divergence
+// out of `git status --porcelain=v2 --branch` output.
 //
 // Any line that is not a header means the tree is dirty. Untracked files ("?")
 // count: that is what the previous `status --porcelain` did, and dropping it
 // (by passing -uno) would quietly change how projects are classified.
-func ParseStatusV2(out string) (branch string, dirty bool) {
+//
+// git omits both branch.upstream and branch.ab when no upstream is configured,
+// so HasUpstream=false and Ahead=0 mean "never pushed", not "in sync".
+func ParseStatusV2(out string) StatusV2 {
+	var s StatusV2
 	for _, line := range strings.Split(out, "\n") {
 		if line == "" {
 			continue
 		}
-		if strings.HasPrefix(line, "# branch.head ") {
-			branch = strings.TrimSpace(strings.TrimPrefix(line, "# branch.head "))
-			continue
+		switch {
+		case strings.HasPrefix(line, "# branch.head "):
+			s.Branch = strings.TrimSpace(strings.TrimPrefix(line, "# branch.head "))
+		case strings.HasPrefix(line, "# branch.upstream "):
+			s.HasUpstream = strings.TrimSpace(strings.TrimPrefix(line, "# branch.upstream ")) != ""
+		case strings.HasPrefix(line, "# branch.ab "):
+			s.Ahead, s.Behind = parseAheadBehind(strings.TrimPrefix(line, "# branch.ab "))
+		case strings.HasPrefix(line, "#"):
+			// other headers carry nothing we classify on
+		default:
+			s.Dirty = true
 		}
-		if strings.HasPrefix(line, "#") {
-			continue
-		}
-		dirty = true
 	}
-	return branch, dirty
+	return s
+}
+
+// parseAheadBehind reads the "+N -M" payload of a branch.ab header. A malformed
+// payload yields zeros rather than an error: one unreadable repository must
+// degrade a single card, never the whole board.
+func parseAheadBehind(payload string) (ahead, behind int) {
+	for _, f := range strings.Fields(payload) {
+		if len(f) < 2 {
+			continue
+		}
+		n, err := strconv.Atoi(f[1:])
+		if err != nil {
+			continue
+		}
+		switch f[0] {
+		case '+':
+			ahead = n
+		case '-':
+			behind = n
+		}
+	}
+	return ahead, behind
 }
 
 // GitSignals collects git signals with at most two git processes. A missing repo
@@ -84,7 +130,9 @@ func GitSignals(dir string) GitInfo {
 	g.IsRepo = true
 
 	if s, ok := git(dir, "status", "--porcelain=v2", "--branch"); ok {
-		g.Branch, g.Dirty = ParseStatusV2(s)
+		st := ParseStatusV2(s)
+		g.Branch, g.Dirty = st.Branch, st.Dirty
+		g.Ahead, g.Behind, g.HasUpstream = st.Ahead, st.Behind, st.HasUpstream
 	}
 
 	head := ""
