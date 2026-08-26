@@ -149,7 +149,7 @@ func (s Snapshot) Attention() []Row {
 			out = append(out, r)
 		}
 	}
-	sortRows(out)
+	SortRows(out)
 	return out
 }
 
@@ -177,14 +177,21 @@ func (s Snapshot) Active() []Row {
 		}
 		out = append(out, r)
 	}
-	sortRows(out)
+	SortRows(out)
 	return out
 }
 
-// sortRows puts pinned first, then explicit priority, then severity, then the
+// SortRows puts pinned first, then explicit priority, then severity, then the
 // most recently touched. An operator's explicit priority outranks anything
 // derived: they know something the signals do not.
-func sortRows(rows []Row) {
+//
+// Exported so a caller building its own view over Snapshot.Rows — health_cmd.go's
+// -all, which shows every row rather than Attention's or Active's filtered
+// subset — can rank it the same way Attention and Active do, without
+// maintaining a second copy of a rule that encodes real decisions (pinned
+// above priority, priority above derived severity) and would drift from this
+// one.
+func SortRows(rows []Row) {
 	sort.SliceStable(rows, func(i, j int) bool {
 		a, b := rows[i], rows[j]
 		if a.Annotation.Pinned != b.Annotation.Pinned {

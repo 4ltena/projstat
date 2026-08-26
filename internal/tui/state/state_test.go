@@ -161,7 +161,7 @@ func TestAttentionOrdersByPriorityThenSeverity(t *testing.T) {
 	}
 }
 
-// TestAttentionOrdersPinnedAboveThePriorityTier covers sortRows's top tier,
+// TestAttentionOrdersPinnedAboveThePriorityTier covers SortRows's top tier,
 // which nothing else in the suite exercises: Pinned must outrank an explicit
 // Priority, not just the severity tier below it.
 func TestAttentionOrdersPinnedAboveThePriorityTier(t *testing.T) {
