@@ -6,6 +6,7 @@ import (
 	"regexp"
 	"strings"
 
+	"github.com/4ltena/projstat/internal/currentdoc"
 	"github.com/4ltena/projstat/internal/model"
 )
 
@@ -83,6 +84,15 @@ func Collect(absDir string) model.Signals {
 	if b, err := os.ReadFile(filepath.Join(absDir, "README.md")); err == nil {
 		s.HasReadme = true
 		s.DoneKeyword = hasExplicitDoneMarker(string(b))
+	}
+
+	if d := currentdoc.Read(absDir); d.Source != "" {
+		s.Doc = model.DocInfo{
+			Source:          d.Source,
+			NextAction:      d.NextAction,
+			UpdatedUnix:     d.UpdatedUnix,
+			HasVerification: d.HasVerification,
+		}
 	}
 
 	s.LastActivityUnix = lastActivity(absDir, g.LastCommitUnix)

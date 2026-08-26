@@ -146,3 +146,21 @@ func TestSetLiveDoesNotDisturbTheScanLayer(t *testing.T) {
 		t.Fatalf("the event layer moved the classification: %+v -> %+v", before, after)
 	}
 }
+
+func TestFingerprintChangesWhenCurrentDocChanges(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, "docs/superpowers"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	p := filepath.Join(dir, "docs/superpowers/CURRENT.md")
+	if err := os.WriteFile(p, []byte("## 次の作業\n\na\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	before := Fingerprint(dir)
+	if err := os.WriteFile(p, []byte("## 次の作業\n\nb\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if after := Fingerprint(dir); after == before {
+		t.Error("editing CURRENT.md must move the fingerprint")
+	}
+}

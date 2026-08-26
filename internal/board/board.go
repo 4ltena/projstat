@@ -20,6 +20,12 @@ var fingerprintPaths = []string{
 	".git/HEAD",
 	".git/index",
 	"README.md",
+	// The current-state document decides what a card says is next, and how
+	// stale health considers the project. Without these, editing CURRENT.md
+	// would not move the board until the 30s full sweep.
+	"docs/superpowers/CURRENT.md",
+	"docs/HANDOFF.md",
+	"HANDOFF.md",
 }
 
 // Fingerprint summarizes a project's mutable state using stat only.
