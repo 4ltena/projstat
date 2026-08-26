@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 	"path/filepath"
-	"sort"
 	"time"
 
 	"github.com/4ltena/projstat/internal/board"
@@ -17,6 +16,7 @@ import (
 	"github.com/4ltena/projstat/internal/model"
 	"github.com/4ltena/projstat/internal/paths"
 	"github.com/4ltena/projstat/internal/session"
+	"github.com/4ltena/projstat/internal/tui/state"
 )
 
 // subStageEN maps classify's Japanese sub-stage constants to short English
@@ -199,11 +199,31 @@ func sessionStatuses(root string, projects []config.Project, now int64) (live in
 }
 
 // buildHealthReport is the pure core: given the board and the session status
-// per project, it derives health, selects and sorts the Attention section,
-// filters the Active section, and tallies coverage. It touches no filesystem
-// and no clock beyond the nowUnix it is handed, so tests can build projects
-// as literals.
+// per project, it builds a state.Snapshot, reads the Attention and Active
+// sections off it, and tallies coverage. It touches no filesystem and no
+// clock beyond the nowUnix it is handed, so tests can build projects as
+// literals.
+//
+// Health derivation, the three-source Attention selection, and the Active
+// filter all live in internal/tui/state now — this command used to carry its
+// own copy of all three, and two implementations of "what deserves
+// attention" would only ever drift apart.
 func buildHealthReport(projects []model.Project, statusByPath map[string]session.Status, liveSessions int, nowUnix int64, all bool) healthReport {
+	// state.Build matches a session to a project by comparing the session's
+	// cwd against the project's path (see state.sessionFor); it has no access
+	// to config.ResolveProject's symlink- and worktree-aware resolution. That
+	// resolution already happened in sessionStatuses, so each synthetic
+	// session's cwd is set to exactly the project path it resolved to, which
+	// makes state's own matching trivially exact.
+	sessions := make([]session.Session, 0, len(statusByPath))
+	for path, status := range statusByPath {
+		sessions = append(sessions, session.Session{CWD: path, Status: status})
+	}
+	// DocNotUpdated is a Stop-hook-time fact ("work landed without a doc
+	// update") that is not reconstructable from the stored event log, so
+	// state.Build never sets it here — never true, never a false positive.
+	snap := state.Build(projects, sessions, nil, nil, nowUnix)
+
 	byLevel := map[string]int{
 		health.Unknown.String():  0,
 		health.Dormant.String():  0,
@@ -211,58 +231,28 @@ func buildHealthReport(projects []model.Project, statusByPath map[string]session
 		health.AtRisk.String():   0,
 		health.OffTrack.String(): 0,
 	}
-
-	type scored struct {
-		project model.Project
-		h       health.Health
-	}
-	scoredAll := make([]scored, 0, len(projects))
-	for _, p := range projects {
-		in := health.Input{
-			Signals:  p.Signals,
-			SubStage: p.SubStage,
-			// DocNotUpdated is a Stop-hook-time fact ("work landed without a
-			// doc update") that is not reconstructable from the stored event
-			// log, so it is left false here — never true, never a false
-			// positive.
-			SessionStatus: statusByPath[p.Path],
-		}
-		h := health.Derive(in, nowUnix)
-		byLevel[h.Level.String()]++
-		scoredAll = append(scoredAll, scored{p, h})
+	for _, r := range snap.Rows {
+		byLevel[r.Health.Level.String()]++
 	}
 
 	var attention []attentionRow
-	for _, sc := range scoredAll {
-		p, h := sc.project, sc.h
-		neverPushed := p.Signals.IsGitRepo && !p.Signals.HasUpstream &&
-			p.Signals.CommitCount >= health.NeverPushedCommits
-		if h.Level != health.AtRisk && h.Level != health.OffTrack && !neverPushed {
-			continue
-		}
-		attention = append(attention, toAttentionRow(p, h))
+	for _, r := range snap.Attention() {
+		attention = append(attention, toAttentionRow(r))
 	}
-	sort.SliceStable(attention, func(i, j int) bool {
-		si, sj := attentionSeverity(attention[i].Level), attentionSeverity(attention[j].Level)
-		if si != sj {
-			return si < sj
-		}
-		return attention[i].Git.LastActivityUnix > attention[j].Git.LastActivityUnix
-	})
 
+	// state.Snapshot.Active() always excludes Dormant, Unknown, and done —
+	// it has no -all equivalent, since that flag belongs to this command's
+	// rendering, not to what the board considers "active". -all falls back to
+	// every row, in the same board order Active() would otherwise start from.
+	activeRows := snap.Active()
+	if all {
+		activeRows = snap.Rows
+	}
 	var active []activeRow
-	for _, sc := range scoredAll {
-		p, h := sc.project, sc.h
-		// Unknown means no evidence at all (not a git repo and no
-		// current-state doc) — excluded from the default Active view for the
-		// same reason Dormant and done are: it has nothing to report. -all
-		// still shows it.
-		if !all && (h.Level == health.Dormant || h.Level == health.Unknown || p.Stage == model.StageDone) {
-			continue
-		}
+	for _, r := range activeRows {
 		active = append(active, activeRow{
-			Path: p.Path, Name: p.Name, Level: h.Level,
-			Stage: p.Stage, SubStage: p.SubStage, SubStageEN: subStageLabel(p.SubStage),
+			Path: r.Path, Name: r.Name, Level: r.Health.Level,
+			Stage: r.Stage, SubStage: r.SubStage, SubStageEN: subStageLabel(r.SubStage),
 		})
 	}
 
@@ -287,31 +277,15 @@ func buildHealthReport(projects []model.Project, statusByPath map[string]session
 	}
 }
 
-// attentionSeverity ranks Attention rows most-severe-first. Dormant only
-// reaches this section via the never-pushed third source (see
-// buildHealthReport), so it always sorts after every AtRisk/OffTrack row.
-func attentionSeverity(l health.Level) int {
-	switch l {
-	case health.OffTrack:
-		return 0
-	case health.AtRisk:
-		return 1
-	case health.Dormant:
-		return 2
-	default:
-		return 3
-	}
-}
-
-func toAttentionRow(p model.Project, h health.Health) attentionRow {
-	s := p.Signals
+func toAttentionRow(r state.Row) attentionRow {
+	s := r.Signals
 	return attentionRow{
-		Path:       p.Path,
-		Name:       p.Name,
-		Level:      h.Level,
-		SubStage:   p.SubStage,
-		SubStageEN: subStageLabel(p.SubStage),
-		Reasons:    h.Reasons,
+		Path:       r.Path,
+		Name:       r.Name,
+		Level:      r.Health.Level,
+		SubStage:   r.SubStage,
+		SubStageEN: subStageLabel(r.SubStage),
+		Reasons:    r.Health.Reasons,
 		Git: gitSummary{
 			Branch:           s.Branch,
 			Dirty:            s.Dirty,
