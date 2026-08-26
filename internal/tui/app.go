@@ -8,6 +8,7 @@ package tui
 import (
 	"fmt"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -19,6 +20,7 @@ import (
 	"github.com/4ltena/projstat/internal/eventstore"
 	"github.com/4ltena/projstat/internal/paths"
 	"github.com/4ltena/projstat/internal/session"
+	"github.com/4ltena/projstat/internal/tui/render"
 	"github.com/4ltena/projstat/internal/tui/state"
 )
 
@@ -108,6 +110,11 @@ type dashboard struct {
 	root       *tview.Flex
 	panelsFlex *tview.Flex
 	sideFlex   *tview.Flex
+
+	// prompt is the modal "/" or Ctrl+S text-entry Context, non-nil only
+	// while the user is actively typing into it — see startSearch,
+	// startFilter, and prompt.go's own doc comment.
+	prompt *prompt
 }
 
 func newDashboard(snap state.Snapshot) *dashboard {
@@ -167,13 +174,19 @@ func (d *dashboard) wire(app *tview.Application) {
 // order:
 //
 //  1. A key the focused context declares in its own Bindings() claims it
-//     first. Nothing declares q or Ctrl+C locally today, so this changes
-//     nothing observable yet — but it is what lets a future text-owning
-//     context (Task 15's filter) shadow even a normally-global key, by
-//     simply having focus and being asked first, exactly as Context's own
-//     doc comment describes.
-//  2. Panel-cycling and screen-mode keys (chrome, not any one panel's own).
+//     first. This is what lets a text-owning context — the "/" and Ctrl+S
+//     prompt this task adds — shadow even a normally-global key, by simply
+//     having modal focus and being asked first, exactly as Context's own
+//     doc comment describes: typing q into the prompt inserts a "q" rather
+//     than falling through to GlobalKeys' quit.
+//  2. chromeKeys() — panel-cycling, screen-mode, and prompt-opening keys
+//     (chrome, not any one panel's own).
 //  3. GlobalKeys (q, Ctrl+C) — quits from anywhere.
+//
+// Between steps 1 and 2, a text-owning focused context (the search/filter
+// prompt) also gets first refusal on any plain typed character that did not
+// match one of its own named Bindings() — see the textInput catch-all
+// below.
 //
 // Returning nil consumes the event; tview redraws automatically afterward
 // (see Application.Run — a nil result from SetInputCapture's function
@@ -195,22 +208,27 @@ func (d *dashboard) handleKey(ev *tcell.EventKey) *tcell.EventKey {
 		return nil
 	}
 
-	switch name {
-	case "1", "2", "3", "4":
-		d.layout.FocusIndex(int(name[0] - '0'))
+	// A text-owning context (the search/filter prompt) claims every
+	// remaining printable keystroke directly off the event's own rune,
+	// rather than through a declared Binding: no static Keys list could
+	// ever enumerate every Unicode code point a real project path or
+	// category might contain — this board renders Japanese from real
+	// project documents — so a prompt does not try to declare one. This is
+	// also what makes q insert a "q" instead of quitting: q never has to be
+	// a special case here, because every plain rune, q included, takes this
+	// same path before GlobalKeys is ever consulted.
+	if ti, ok := focused.(textInput); ok && ev.Key() == tcell.KeyRune {
+		ti.InsertRune(ev.Rune())
 		return nil
-	case "Tab":
-		d.layout.Next()
-		return nil
-	case "Backtab":
-		d.layout.Prev()
-		return nil
-	case "+":
-		d.mode = d.mode.Next()
-		return nil
-	case "_":
-		d.mode = d.mode.Prev()
-		return nil
+	}
+
+	for _, b := range d.chromeKeys() {
+		if MatchKey(b, name) {
+			if b.Handler != nil {
+				_ = b.Handler()
+			}
+			return nil
+		}
 	}
 
 	for _, b := range GlobalKeys {
@@ -223,6 +241,103 @@ func (d *dashboard) handleKey(ev *tcell.EventKey) *tcell.EventKey {
 	}
 
 	return ev
+}
+
+// textInput is implemented by any focused Context that wants to swallow
+// arbitrary typed runes rather than have them matched against a declared
+// Binding — see handleKey's catch-all above. Only *prompt implements it
+// today.
+type textInput interface {
+	InsertRune(r rune)
+}
+
+// chromeKeys are the panel-cycling, screen-mode, and prompt-opening keys —
+// chrome, not any one panel's own Bindings(). A *dashboard method rather
+// than a package-level var like GlobalKeys because each Handler closes over
+// d itself (FocusIndex needs d.layout, "/" needs d.startSearch, ...).
+//
+// This is also the single source of truth handleKey's own switch used to
+// duplicate by hand — declaring "1".."4"/Tab/Backtab/+/_ as literal case
+// labels here and, separately, as literal strings in handleKey. That was
+// exactly the shape of bug this task's ADD-ON closes for every panel's own
+// Bindings(): a key that only exists as a hand-typed string in one place is
+// one edit away from silently drifting out of sync with reality. Declaring
+// it here once means TestEveryDeclaredKeyIsReachable enumerates it the same
+// way it enumerates GlobalKeys and every panel's Bindings(), and a later
+// help screen can too.
+func (d *dashboard) chromeKeys() BindingSet {
+	bs := make(BindingSet, 0, len(d.layout.Sides())+6)
+	for i := range d.layout.Sides() {
+		n := i + 1
+		bs = append(bs, Binding{
+			Keys: []string{strconv.Itoa(n)}, Description: fmt.Sprintf("focus panel %d", n),
+			Handler: func() error { d.layout.FocusIndex(n); return nil },
+		})
+	}
+	bs = append(bs,
+		Binding{Keys: []string{"Tab"}, Description: "next panel", Handler: func() error { d.layout.Next(); return nil }},
+		Binding{Keys: []string{"Backtab"}, Description: "prev panel", Handler: func() error { d.layout.Prev(); return nil }},
+		Binding{Keys: []string{"+"}, Description: "expand", Handler: func() error { d.mode = d.mode.Next(); return nil }},
+		Binding{Keys: []string{"_"}, Description: "shrink", Handler: func() error { d.mode = d.mode.Prev(); return nil }},
+		Binding{Keys: []string{"/"}, Description: "search", DisplayOnScreen: true, Handler: func() error { d.startSearch(); return nil }},
+		Binding{Keys: []string{"Ctrl+S"}, Description: "filter", DisplayOnScreen: true, Handler: func() error { d.startFilter(); return nil }},
+	)
+	return bs
+}
+
+// searchTarget is implemented by every side panel (via the shared *list
+// methods — see panel_list.go): what "/" needs to run a live,
+// row-preserving search against whichever panel is focused when it starts,
+// and what n/N and the cyan border in paintBorders need afterward.
+type searchTarget interface {
+	Context
+	SearchRows() []string
+	setSearching(s Search, confirmed bool)
+	clearSearching()
+	SearchConfirmed() bool
+	SearchStatusText() string
+}
+
+// startSearch is "/": it only does anything when the currently focused
+// context is a searchTarget (one of the four side panels, never the main
+// panel or an already-open prompt), and hands modal focus to a prompt whose
+// every keystroke re-runs NewSearch against that one target — never
+// removing a row, per search.go's own doc comment.
+func (d *dashboard) startSearch() {
+	target, ok := d.layout.Focused().(searchTarget)
+	if !ok {
+		return
+	}
+	d.prompt = newPrompt("/", func(term string) {
+		target.setSearching(NewSearch(term, target.SearchRows()), false)
+	}, func(term string) {
+		target.setSearching(NewSearch(term, target.SearchRows()), true)
+		d.layout.ClearModal()
+		d.prompt = nil
+	}, func() {
+		target.clearSearching()
+		d.layout.ClearModal()
+		d.prompt = nil
+	})
+	d.layout.SetModal(d.prompt)
+}
+
+// startFilter is Ctrl+S: unlike search it has no live onChange — only the
+// confirmed term, on Enter, ever reaches Filter (see panel_projects.go's
+// Render), which is what actually removes rows and shrinks "X of N".
+//
+// Scoped to the Projects panel alone, not whichever panel is focused: it is
+// the one panel search.go's own filter field was added to for this task.
+func (d *dashboard) startFilter() {
+	d.prompt = newPrompt("filter: ", nil, func(term string) {
+		d.projects.filter = term
+		d.layout.ClearModal()
+		d.prompt = nil
+	}, func() {
+		d.layout.ClearModal()
+		d.prompt = nil
+	})
+	d.layout.SetModal(d.prompt)
 }
 
 // moveFocused runs the movement convention every list panel shares (j/k,
@@ -313,9 +428,24 @@ func (d *dashboard) redraw(tcell.Screen) bool {
 	}
 
 	d.paintBorders()
-	d.statusView.SetText(StatusBar(focusedBindings(d.layout.Focused()), GlobalKeys, totalW))
+	d.statusView.SetText(d.footerText(totalW))
 
 	return false
+}
+
+// footerText is the bottom row: the prompt's own composing line while "/"
+// or Ctrl+S is open (see prompt.Line), the focused panel's confirmed search
+// status while one is active (Search.Status — the same "matches for ... (X
+// of N)" line search_test.go covers), or the ordinary keybinding hints
+// otherwise. Exactly one of these applies at a time, checked in that order.
+func (d *dashboard) footerText(w int) string {
+	if d.prompt != nil {
+		return render.Pad(" "+d.prompt.Line(), w)
+	}
+	if st, ok := d.layout.Focused().(searchTarget); ok && st.SearchConfirmed() {
+		return render.Pad(" "+st.SearchStatusText(), w)
+	}
+	return StatusBar(focusedBindings(d.layout.Focused()), GlobalKeys, w)
 }
 
 func (d *dashboard) addSidePanel(ctx Context, width, height int) {
@@ -327,7 +457,6 @@ func (d *dashboard) addSidePanel(ctx Context, width, height int) {
 // setPanelContent renders ctx into v at v's own upcoming outer size, minus
 // the one cell of border on every side SetBorder(true) always reserves.
 func (d *dashboard) setPanelContent(v *tview.TextView, ctx Context, outerW, outerH int) {
-	v.SetTitle(ctx.Title())
 	innerW, innerH := outerW-2, outerH-2
 	if innerW < 0 {
 		innerW = 0
@@ -335,7 +464,19 @@ func (d *dashboard) setPanelContent(v *tview.TextView, ctx Context, outerW, oute
 	if innerH < 0 {
 		innerH = 0
 	}
+	// Render before Title: every list panel's Title() reads l.count/l.cursor
+	// (panel_list.go), and those are only set by Render's own call to
+	// clamp(). Calling SetTitle first drew the *previous* frame's count —
+	// invisible as long as a panel's row count never changed between
+	// frames, which was every panel until Task 15's Ctrl+S filter: with it,
+	// a frame whose Render() actually narrows the row set showed the old,
+	// larger "X of N" in the border for exactly that one frame; caught
+	// against a real 80-column tmux run, not by any prior unit test, since
+	// TestCtrlSFilterActuallyRemovesRows in search_wiring_test.go reads
+	// Title() straight off the Projects struct, after Render() has already
+	// run via ForceDraw, and so never observed this ordering at all.
 	lines := ctx.Render(d.snap, innerW, innerH)
+	v.SetTitle(ctx.Title())
 	v.SetText(strings.Join(lines, "\n"))
 }
 
@@ -349,8 +490,13 @@ func (d *dashboard) setPanelContent(v *tview.TextView, ctx Context, outerW, oute
 // This lives in dashboard rather than Layout because Layout only knows
 // Context, which has no SetProject — Tasks' own concern, not the generic
 // layout's.
+//
+// Uses Layout.Underlying rather than Focused: while a search/filter prompt
+// holds modal focus over Attention or Projects, Tasks must keep tracking
+// that panel's own selection live rather than freezing the moment "/" or
+// Ctrl+S is pressed.
 func (d *dashboard) syncTasksProject() {
-	focused := d.layout.Focused()
+	focused := d.layout.Underlying()
 	var path string
 	switch focused.Key() {
 	case d.attention.Key():
@@ -368,8 +514,14 @@ func (d *dashboard) syncTasksProject() {
 // resolveMain is the other half of "the main panel is a pure reflection":
 // every frame, after the focused side panel has rendered (and so has a
 // current Selected()), Main is pointed at whatever row that resolves to.
+//
+// Uses Layout.Underlying rather than Focused for the same reason
+// syncTasksProject does: a prompt's own Selected() is always "", and Main
+// going blank the instant "/" or Ctrl+S is pressed would make the one panel
+// meant to show real detail disappear right when a search wants to prove it
+// jumped somewhere real.
 func (d *dashboard) resolveMain() {
-	selected := d.layout.Focused().Selected()
+	selected := d.layout.Underlying().Selected()
 	if selected == "" {
 		d.main.Clear()
 		return
@@ -409,11 +561,24 @@ func rowBySessionCWD(rows []state.Row, cwd string) (state.Row, bool) {
 	return state.Row{}, false
 }
 
-// paintBorders is the only visible sign of which panel has focus: its frame
-// turns green, every other frame holds tview's own default border color.
+// paintBorders is the visible sign of both which panel has focus (green)
+// and which one has a confirmed search running (cyan, and it takes
+// precedence over green — see the task brief: "確定後は... 枠の色をシアンにする").
+// Every other frame holds tview's own default border color.
+//
+// Uses Layout.Underlying rather than Focused so the target panel stays
+// green (or turns cyan on confirm) even while a "/" or Ctrl+S prompt holds
+// modal focus over it — the prompt itself is never drawn as a bordered
+// panel at all (see prompt.go), so there is nothing else for a viewer to
+// read as "this is what I'm typing into" besides the target panel's own
+// frame.
 func (d *dashboard) paintBorders() {
-	focused := d.layout.Focused()
+	focused := d.layout.Underlying()
 	for _, ctx := range d.layout.Sides() {
+		if st, ok := ctx.(searchTarget); ok && st.SearchConfirmed() {
+			colorFrameSearching(d.views[ctx.Key()])
+			continue
+		}
 		colorFrame(d.views[ctx.Key()], ctx.Key() == focused.Key())
 	}
 	colorFrame(d.mainView, focused.Key() == d.main.Key())
@@ -425,6 +590,13 @@ func colorFrame(v *tview.TextView, isFocused bool) {
 		return
 	}
 	v.SetBorderColor(tview.Styles.BorderColor)
+}
+
+// colorFrameSearching is the cyan frame a panel gets once its own search is
+// confirmed (Enter pressed) — tcell.ColorAqua is cyan (0x00FFFF); tcell has
+// no separate ColorCyan constant.
+func colorFrameSearching(v *tview.TextView) {
+	v.SetBorderColor(tcell.ColorAqua)
 }
 
 // focusedBindings is GlobalKeys' local counterpart for the status bar: the

@@ -45,10 +45,21 @@ func (p *Sessions) Selected() string {
 }
 
 func (p *Sessions) Bindings() BindingSet {
-	return BindingSet{
+	return p.searchBindings(BindingSet{
 		{Keys: []string{"j", "Down"}, Description: "down"},
 		{Keys: []string{"k", "Up"}, Description: "up"},
+	})
+}
+
+// SearchRows is the text "/" matches against for this panel — CWD, the same
+// identifier Selected() itself returns (see Selected's own doc comment for
+// why Sessions has no resolved project path of its own to use instead).
+func (p *Sessions) SearchRows() []string {
+	out := make([]string, len(p.sessions))
+	for i, s := range p.sessions {
+		out[i] = s.CWD
 	}
+	return out
 }
 
 // window is Sessions' own viewport slice: list.window is specific to

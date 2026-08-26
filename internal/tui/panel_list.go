@@ -17,12 +17,106 @@ type list struct {
 	count  int
 	number int
 	name   string
+
+	// search is this panel's own "/" state — see search.go's doc comment on
+	// why it never removes a row. searching is true from "/" until Esc
+	// (composing or confirmed); confirmed is true only after Enter, which is
+	// what gates n/N and the cyan border (paintBorders in app.go).
+	search    Search
+	searching bool
+	confirmed bool
 }
 
 func (l *list) MoveDown() { l.cursor++ }
 func (l *list) MoveUp()   { l.cursor-- }
 func (l *list) MoveTop()  { l.cursor = 0 }
 func (l *list) MoveEnd()  { l.cursor = l.count - 1 }
+
+// SetCursor points the cursor directly at a row index — how a confirmed or
+// in-progress search jumps to a match, as opposed to MoveDown/MoveUp's
+// one-row-at-a-time user-driven movement.
+func (l *list) SetCursor(i int) {
+	if i < 0 {
+		return
+	}
+	l.cursor = i
+}
+
+// setSearching records s as this panel's own search and jumps the cursor to
+// its current match, if any — called on every keystroke while composing
+// (confirmed=false) and once more on Enter (confirmed=true, which is what
+// turns the border cyan and activates n/N; see searchBindings below).
+func (l *list) setSearching(s Search, confirmed bool) {
+	l.searching = true
+	l.confirmed = confirmed
+	l.search = s
+	if row := s.Row(); row >= 0 {
+		l.SetCursor(row)
+	}
+}
+
+// clearSearching is Esc: the search is gone entirely, not merely
+// unconfirmed.
+func (l *list) clearSearching() {
+	l.searching = false
+	l.confirmed = false
+	l.search = Search{}
+}
+
+// SearchConfirmed reports whether this panel currently has a confirmed (not
+// merely in-progress) search — the cyan-border and n/N gate.
+func (l *list) SearchConfirmed() bool { return l.searching && l.confirmed }
+
+// SearchStatusText is the footer line while this panel's search is
+// confirmed.
+func (l *list) SearchStatusText() string { return l.search.Status() }
+
+// searchBindings appends n/N (and Esc, to clear a confirmed search) to a
+// panel's own Bindings(), unconditionally: they are always declared — so
+// TestEveryDeclaredKeyIsReachable can enumerate them without a live search
+// in progress — and each Handler is a no-op unless this panel actually has
+// a confirmed search running. None set DisplayOnScreen: while a search is
+// confirmed, the footer shows Search.Status() instead of the normal
+// keybinding hints (see app.go's footerText), which already says n/N are
+// live; advertising "n:next match" on every panel all the time, confirmed
+// search or not, would be a lie the rest of the time.
+func (l *list) searchBindings(bs BindingSet) BindingSet {
+	return append(bs,
+		Binding{Keys: []string{"n"}, Description: "next match", Handler: l.searchNext},
+		Binding{Keys: []string{"N"}, Description: "prev match", Handler: l.searchPrev},
+		Binding{Keys: []string{"Esc"}, Description: "clear search", Handler: l.searchClear},
+	)
+}
+
+func (l *list) searchNext() error {
+	if !l.confirmed {
+		return nil
+	}
+	l.search = l.search.Next()
+	if row := l.search.Row(); row >= 0 {
+		l.SetCursor(row)
+	}
+	return nil
+}
+
+func (l *list) searchPrev() error {
+	if !l.confirmed {
+		return nil
+	}
+	l.search = l.search.Prev()
+	if row := l.search.Row(); row >= 0 {
+		l.SetCursor(row)
+	}
+	return nil
+}
+
+func (l *list) searchClear() error {
+	if !l.searching {
+		return nil
+	}
+	l.clearSearching()
+	return nil
+}
 
 // clamp keeps the cursor and the viewport inside the data. It runs at render
 // time because the data can shrink underneath a cursor between frames.

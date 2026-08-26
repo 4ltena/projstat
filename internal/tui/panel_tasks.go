@@ -67,10 +67,20 @@ func (t *Tasks) Selected() string {
 }
 
 func (t *Tasks) Bindings() BindingSet {
-	return BindingSet{
+	return t.searchBindings(BindingSet{
 		{Keys: []string{"j", "Down"}, Description: "down"},
 		{Keys: []string{"k", "Up"}, Description: "up"},
+	})
+}
+
+// SearchRows is the text "/" matches against for this panel — each task's
+// own title.
+func (t *Tasks) SearchRows() []string {
+	out := make([]string, len(t.tasks))
+	for i, task := range t.tasks {
+		out[i] = task.Title
 	}
+	return out
 }
 
 // window is Tasks' own viewport slice: list.window is specific to

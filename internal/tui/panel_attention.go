@@ -37,9 +37,20 @@ func (a *Attention) Selected() string {
 }
 
 func (a *Attention) Bindings() BindingSet {
-	return BindingSet{
+	return a.searchBindings(BindingSet{
 		{Keys: []string{"j", "Down"}, Description: "down"},
 		{Keys: []string{"k", "Up"}, Description: "up"},
 		{Keys: []string{"s"}, Description: "snooze", DisplayOnScreen: true},
+	})
+}
+
+// SearchRows is the text "/" matches against for this panel — the same
+// Path Filter matches against, and the same order a.rows is in, so a
+// match's index lands the cursor on the right row.
+func (a *Attention) SearchRows() []string {
+	out := make([]string, len(a.rows))
+	for i, r := range a.rows {
+		out[i] = r.Path
 	}
+	return out
 }

@@ -13,10 +13,15 @@ import (
 // (s.Active() vs s.Rows) is in one place for whichever later task adds the
 // "show all projects" toggle, rather than that task having to touch this
 // panel's Render at all.
+//
+// filter is Ctrl+S's target (see search.go and app.go's startFilter): unlike
+// search, it actually removes rows, so the count in Title() shrinks with it
+// — that shrinking, unlike search leaving it untouched, is the whole point.
 type Projects struct {
 	list
 	rows    []state.Row
 	showAll bool
+	filter  string
 }
 
 func NewProjects() *Projects {
@@ -28,11 +33,13 @@ func NewProjects() *Projects {
 func (p *Projects) Key() string { return "projects" }
 
 func (p *Projects) Render(s state.Snapshot, w, h int) []string {
+	var base []state.Row
 	if p.showAll {
-		p.rows = s.Rows
+		base = s.Rows
 	} else {
-		p.rows = s.Active()
+		base = s.Active()
 	}
+	p.rows = Filter(base, p.filter)
 	p.clamp(len(p.rows), h)
 	if len(p.rows) == 0 {
 		return emptyLines("no projects", w, h)
@@ -48,8 +55,20 @@ func (p *Projects) Selected() string {
 }
 
 func (p *Projects) Bindings() BindingSet {
-	return BindingSet{
+	return p.searchBindings(BindingSet{
 		{Keys: []string{"j", "Down"}, Description: "down"},
 		{Keys: []string{"k", "Up"}, Description: "up"},
+	})
+}
+
+// SearchRows is the text "/" matches against for this panel — see
+// Attention.SearchRows. Deliberately built from p.rows (the already-Filter'd
+// set), not the unfiltered snapshot: search operating on top of an active
+// filter should only ever jump within what is still visible.
+func (p *Projects) SearchRows() []string {
+	out := make([]string, len(p.rows))
+	for i, r := range p.rows {
+		out[i] = r.Path
 	}
+	return out
 }
