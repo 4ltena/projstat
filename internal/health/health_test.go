@@ -1,0 +1,174 @@
+package health
+
+import (
+	"testing"
+
+	"github.com/4ltena/projstat/internal/classify"
+	"github.com/4ltena/projstat/internal/model"
+	"github.com/4ltena/projstat/internal/session"
+)
+
+const now = int64(1787000000) // fixed clock; every case is relative to this
+
+func day(n int64) int64 { return now - n*86400 }
+
+func TestDerive(t *testing.T) {
+	cases := []struct {
+		name string
+		in   Input
+		want Level
+	}{
+		{
+			name: "no git and no doc is unknown",
+			in:   Input{Signals: model.Signals{}},
+			want: Unknown,
+		},
+		{
+			name: "parked on main with nothing in flight is dormant",
+			in: Input{Signals: model.Signals{
+				IsGitRepo: true, Branch: "main", HasUpstream: true,
+				LastActivityUnix: day(60), CommitCount: 9,
+			}},
+			want: Dormant,
+		},
+		{
+			name: "dirty on main after a year is still dormant",
+			in: Input{Signals: model.Signals{
+				IsGitRepo: true, Branch: "main", Dirty: true, HasUpstream: true,
+				LastActivityUnix: day(400), CommitCount: 9,
+			}},
+			want: Dormant,
+		},
+		{
+			name: "a failed session is off track",
+			in: Input{
+				Signals:       model.Signals{IsGitRepo: true, Branch: "main", LastActivityUnix: day(1)},
+				SessionStatus: session.Failed,
+			},
+			want: OffTrack,
+		},
+		{
+			name: "review stage stalled for a month is off track",
+			in: Input{
+				Signals: model.Signals{
+					IsGitRepo: true, Branch: "feat/console", OnFeatureBranch: true,
+					HasUpstream: true, Ahead: 1, LastActivityUnix: day(37),
+				},
+				SubStage: classify.SubReview,
+			},
+			want: OffTrack,
+		},
+		{
+			name: "nineteen unpushed commits is off track",
+			in: Input{Signals: model.Signals{
+				IsGitRepo: true, Branch: "feat/artnet-lighting", OnFeatureBranch: true,
+				HasUpstream: true, Ahead: 19, LastActivityUnix: day(5),
+			}},
+			want: OffTrack,
+		},
+		{
+			name: "never pushed with real history is off track",
+			in: Input{Signals: model.Signals{
+				IsGitRepo: true, Branch: "main", HasUpstream: false,
+				CommitCount: 40, LastActivityUnix: day(3),
+			}},
+			want: OffTrack,
+		},
+		{
+			name: "a blocked session is at risk",
+			in: Input{
+				Signals:       model.Signals{IsGitRepo: true, Branch: "main", LastActivityUnix: day(1)},
+				SessionStatus: session.Blocked,
+			},
+			want: AtRisk,
+		},
+		{
+			name: "dirty feature branch untouched for two weeks is at risk",
+			in: Input{Signals: model.Signals{
+				IsGitRepo: true, Branch: "feat/x", OnFeatureBranch: true, Dirty: true,
+				HasUpstream: true, LastActivityUnix: day(20),
+			}},
+			want: AtRisk,
+		},
+		{
+			name: "a stale current doc is at risk",
+			in: Input{Signals: model.Signals{
+				IsGitRepo: true, Branch: "feat/y", OnFeatureBranch: true,
+				HasUpstream: true, LastActivityUnix: day(2),
+				Doc: model.DocInfo{Source: "docs/superpowers/CURRENT.md", UpdatedUnix: day(30)},
+			}},
+			want: AtRisk,
+		},
+		{
+			name: "the hook says the doc was not updated after work",
+			in: Input{
+				Signals: model.Signals{
+					IsGitRepo: true, Branch: "main", LastActivityUnix: day(1),
+					Doc: model.DocInfo{Source: "docs/HANDOFF.md", UpdatedUnix: day(1)},
+				},
+				DocNotUpdated: true,
+			},
+			want: AtRisk,
+		},
+		{
+			name: "recent work with a fresh doc is on track",
+			in: Input{Signals: model.Signals{
+				IsGitRepo: true, Branch: "main", HasUpstream: true,
+				LastActivityUnix: day(1),
+				Doc: model.DocInfo{Source: "docs/superpowers/CURRENT.md", UpdatedUnix: day(1)},
+			}},
+			want: OnTrack,
+		},
+		{
+			name: "open tasks keep a project in flight",
+			in: Input{Signals: model.Signals{
+				IsGitRepo: true, Branch: "main", HasUpstream: true,
+				LastActivityUnix: day(90),
+				TasksTotal:       9, TasksComplete: 4,
+				Doc: model.DocInfo{Source: "docs/superpowers/CURRENT.md", UpdatedUnix: day(90)},
+			}},
+			want: AtRisk,
+		},
+	}
+
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			got := Derive(c.in, now)
+			if got.Level != c.want {
+				t.Errorf("Level = %v, want %v (reasons: %v)", got.Level, c.want, got.Reasons)
+			}
+		})
+	}
+}
+
+func TestDeriveAlwaysExplainsARiskyLevel(t *testing.T) {
+	in := Input{Signals: model.Signals{
+		IsGitRepo: true, Branch: "feat/x", OnFeatureBranch: true, Dirty: true,
+		HasUpstream: true, LastActivityUnix: day(20),
+	}}
+	got := Derive(in, now)
+	if len(got.Reasons) == 0 {
+		t.Fatal("AtRisk and OffTrack must always carry at least one reason")
+	}
+}
+
+func TestDeriveGivesQuietLevelsNoReasons(t *testing.T) {
+	in := Input{Signals: model.Signals{
+		IsGitRepo: true, Branch: "main", HasUpstream: true, LastActivityUnix: day(1),
+	}}
+	if got := Derive(in, now); len(got.Reasons) != 0 {
+		t.Errorf("OnTrack should not list reasons, got %v", got.Reasons)
+	}
+}
+
+func TestLevelString(t *testing.T) {
+	want := map[Level]string{
+		Unknown: "unknown", Dormant: "dormant", OnTrack: "on-track",
+		AtRisk: "at-risk", OffTrack: "off-track",
+	}
+	for l, s := range want {
+		if l.String() != s {
+			t.Errorf("%d.String() = %q, want %q", l, l.String(), s)
+		}
+	}
+}
