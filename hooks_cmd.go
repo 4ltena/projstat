@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/4ltena/projstat/internal/atomicfile"
 	"github.com/4ltena/projstat/internal/eventstore"
 	"github.com/4ltena/projstat/internal/hooksetup"
 	"github.com/4ltena/projstat/internal/paths"
@@ -500,28 +501,7 @@ func writeSettings(path string, data []byte, mode os.FileMode, stdout io.Writer)
 		fmt.Fprintf(stdout, "バックアップ: %s\n", backup)
 	}
 
-	tmp, err := os.CreateTemp(filepath.Dir(path), ".projstat-settings-*")
-	if err != nil {
-		return err
-	}
-	tmpName := tmp.Name()
-	defer os.Remove(tmpName)
-
-	if _, err := tmp.Write(data); err != nil {
-		tmp.Close()
-		return err
-	}
-	if err := tmp.Sync(); err != nil {
-		tmp.Close()
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	if err := os.Chmod(tmpName, mode); err != nil {
-		return err
-	}
-	if err := os.Rename(tmpName, path); err != nil {
+	if err := atomicfile.Write(path, data, mode); err != nil {
 		return err
 	}
 
