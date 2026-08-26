@@ -345,12 +345,14 @@ func (d *dashboard) chromeKeys() BindingSet {
 		Binding{Keys: []string{"_"}, Description: "shrink", Handler: func() error { d.mode = d.mode.Prev(); return nil }},
 		Binding{Keys: []string{"/"}, Description: "search", DisplayOnScreen: true, Handler: func() error { d.startSearch(); return nil }},
 		Binding{Keys: []string{"Ctrl+S"}, Description: "filter", DisplayOnScreen: true, Handler: func() error { d.startFilter(); return nil }},
-		// ? is the escape hatch this file's own doc comment describes:
-		// DisplayOnScreen so the bottom bar can point at it once something
-		// feeds chromeKeys() into StatusBar (see footerText — it does not
-		// yet, a pre-existing gap this task does not widen its scope to
-		// fix); regardless, HelpSections' own "Navigation" section lists it
-		// unconditionally, the same way it lists every chrome key here.
+		// ? is the escape hatch: DisplayOnScreen so footerText's
+		// globalBarKeys feeds it to the bottom bar as the one field
+		// StatusBar guarantees at any width (see globalBarKeys' own doc
+		// comment — it relies on ? being declared last among this set's
+		// DisplayOnScreen entries, right before @, to land in that
+		// protected tail position). HelpSections' own "Navigation" section
+		// also lists it unconditionally, the same way it lists every chrome
+		// key here regardless of DisplayOnScreen.
 		Binding{Keys: []string{"?"}, Description: "keybindings", DisplayOnScreen: true, Handler: func() error { d.toggleHelp(); return nil }},
 		// @ is deliberately not DisplayOnScreen: it is exactly the kind of
 		// key ? exists to surface — present, real, but not important enough
@@ -661,7 +663,32 @@ func (d *dashboard) footerText(w int) string {
 	if st, ok := d.layout.Focused().(searchTarget); ok && st.SearchConfirmed() {
 		return render.Pad(" "+st.SearchStatusText(), w)
 	}
-	return StatusBar(focusedBindings(d.layout.Focused()), GlobalKeys, w)
+	return StatusBar(focusedBindings(d.layout.Focused()), d.globalBarKeys(), w)
+}
+
+// globalBarKeys is the "global" argument footerText hands StatusBar: quit
+// (GlobalKeys) followed by chromeKeys()'s own displayable entries — "/",
+// "Ctrl+S", and "?" survive StatusBar's internal Displayed() filter ("@"
+// and every panel-cycling/screen-mode key do not, same as before).
+//
+// StatusBar's own doc comment already promises the position this exists to
+// fill: "the final global binding (conventionally ?) ... is the one field
+// StatusBar guarantees at any width." That promise was previously made to
+// an empty seat — GlobalKeys alone is just quit, and chromeKeys() was never
+// fed into footerText at all, so "?" (and "/" and "Ctrl+S") were reachable
+// only by already knowing they existed. GlobalKeys is placed first and
+// chromeKeys() second specifically so its result ends ["quit", "/",
+// "Ctrl+S", "?"] — "?" last, because chromeKeys() itself declares "?"
+// immediately before "@" (the one DisplayOnScreen: false chrome key), and
+// Displayed() preserves declaration order. That makes "?" the protected
+// tail StatusBar never drops, and "quit" — reachable at least as safely via
+// Ctrl+C — the first thing to go if the bar runs out of room.
+func (d *dashboard) globalBarKeys() BindingSet {
+	chrome := d.chromeKeys()
+	out := make(BindingSet, 0, len(GlobalKeys)+len(chrome))
+	out = append(out, GlobalKeys...)
+	out = append(out, chrome...)
+	return out
 }
 
 func (d *dashboard) addSidePanel(ctx Context, width, height int) {

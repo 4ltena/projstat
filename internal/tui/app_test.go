@@ -7,6 +7,8 @@ import (
 
 	"github.com/gdamore/tcell/v2"
 	"github.com/rivo/tview"
+
+	"github.com/4ltena/projstat/internal/tui/render"
 )
 
 // newTestDashboard builds a dashboard wired to a sized SimulationScreen and
@@ -344,6 +346,53 @@ func TestStatusBarChangesWithFocus(t *testing.T) {
 	}
 	if onProjects == onAttention {
 		t.Error("status bar did not change when focus moved from Attention to Projects")
+	}
+}
+
+// TestStatusBarNowShowsTheChromeEscapeHatch guards a review finding:
+// chromeKeys() ("/", "Ctrl+S", "?", "@") was declared with DisplayOnScreen
+// set on three of them, but was never actually fed into footerText/
+// StatusBar — so the escape hatch StatusBar's own doc comment describes
+// protecting was never really on the bar. globalBarKeys (see its own doc
+// comment in app.go) fixes that; this confirms the bar genuinely shows it
+// now, and that @ (DisplayOnScreen: false) still does not.
+func TestStatusBarNowShowsTheChromeEscapeHatch(t *testing.T) {
+	d, _, _ := newTestDashboard(t, 80, 50)
+	got := d.footerText(80)
+	for _, want := range []string{"?:keybindings", "/:search", "Ctrl+S:filter"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("status bar = %q, want it to contain %q", got, want)
+		}
+	}
+	if strings.Contains(got, "@:log") {
+		t.Errorf("status bar = %q, want @ (DisplayOnScreen: false) absent", got)
+	}
+}
+
+// TestQuestionMarkSurvivesOnTheBarWhenLocalsAreDropped is the test the
+// review asked for directly: at a width narrow enough that the focused
+// panel's own local bindings have already been dropped, ? — declared last
+// among globalBarKeys' own DisplayOnScreen entries — must still be the one
+// thing left, exactly the guarantee StatusBar's own doc comment promises
+// ("the final global binding... is the one field StatusBar guarantees at
+// any width").
+func TestQuestionMarkSurvivesOnTheBarWhenLocalsAreDropped(t *testing.T) {
+	d, _, _ := newTestDashboard(t, 80, 50)
+
+	wide := d.footerText(80)
+	if !strings.Contains(wide, "snooze") {
+		t.Fatal(`expected the Attention panel's own "snooze" local binding on a wide bar`)
+	}
+
+	narrow := d.footerText(3)
+	if render.Width(narrow) != 3 {
+		t.Fatalf("footerText(3) = %d columns, want exactly 3: %q", render.Width(narrow), narrow)
+	}
+	if strings.Contains(narrow, "snooze") {
+		t.Errorf("local bindings should have been dropped at this width, got %q", narrow)
+	}
+	if !strings.Contains(narrow, "?") {
+		t.Errorf("? must survive even once every local binding is dropped, got %q", narrow)
 	}
 }
 
