@@ -63,6 +63,43 @@ func TestTruncatePathReturnsShortPathsUnchanged(t *testing.T) {
 	}
 }
 
+// TestTruncatePathHandlesTheLeafWidthBoundary covers the width right at and
+// around the leaf's own width, where a fencepost bug hides: a guard of
+// "leaf width + 1 >= max" fires even when the leaf already fits, corrupting
+// its trailing character with an unnecessary ellipsis. Middle-of-the-range
+// widths (as in TestTruncatePathKeepsTheTail, max=30) never exercise this;
+// only the boundary does.
+func TestTruncatePathHandlesTheLeafWidthBoundary(t *testing.T) {
+	// A real corpus path: the leaf alone is 27 columns wide (all ASCII).
+	const in = "school/internships/jigjig/sabera-presentation-copilot"
+	const leaf = "sabera-presentation-copilot"
+	if w := Width(leaf); w != 27 {
+		t.Fatalf("test setup: Width(leaf) = %d, want 27", w)
+	}
+
+	t.Run("leaf one column short of fitting", func(t *testing.T) {
+		got := TruncatePath(in, 26)
+		if Width(got) > 26 {
+			t.Errorf("width = %d, want <= 26: %q", Width(got), got)
+		}
+		if got == leaf {
+			t.Errorf("got %q, want the leaf actually truncated — it does not fit in 26", got)
+		}
+	})
+
+	t.Run("leaf fits exactly", func(t *testing.T) {
+		if got := TruncatePath(in, 27); got != leaf {
+			t.Errorf("got %q, want the bare leaf %q unchanged — it fits exactly, nothing should be dropped", got, leaf)
+		}
+	})
+
+	t.Run("leaf fits with a column to spare", func(t *testing.T) {
+		if got := TruncatePath(in, 28); got != leaf {
+			t.Errorf("got %q, want the bare leaf %q — a spare column must not force a spurious ellipsis", got, leaf)
+		}
+	})
+}
+
 func hasSuffix(s, suffix string) bool {
 	return len(s) >= len(suffix) && s[len(s)-len(suffix):] == suffix
 }

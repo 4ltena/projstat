@@ -71,16 +71,20 @@ func truncate(s string, w int) string {
 // school/internships/jigjig/sabera-presentation-copilot truncated from the
 // front is unidentifiable; truncated from the back it still reads.
 func TruncatePath(path string, max int) string {
-	if Width(path) <= max || max <= 1 {
-		if Width(path) <= max {
-			return path
-		}
+	if Width(path) <= max {
+		return path
 	}
 	segments := strings.Split(path, "/")
 	leaf := segments[len(segments)-1]
-	if Width(leaf)+1 >= max {
+
+	if Width(leaf) > max {
+		// Even the leaf alone doesn't fit: there is no column left for the
+		// "…/" marker on top of it, so drop path context entirely and
+		// truncate the leaf by itself. This is the only branch that may
+		// legitimately corrupt the leaf's own trailing character.
 		return truncate(leaf, max)
 	}
+
 	out := leaf
 	for i := len(segments) - 2; i >= 0; i-- {
 		candidate := segments[i] + "/" + out
@@ -90,7 +94,15 @@ func TruncatePath(path string, max int) string {
 		out = candidate
 	}
 	if out == path {
+		// Nothing was dropped — every segment made it back in.
 		return path
+	}
+	if Width("…/"+out) > max {
+		// The leaf fits on its own, but there is no room left to also mark
+		// that segments ahead of it were dropped. Show it bare: the leaf
+		// did not need truncating, and forcing an ellipsis onto it just to
+		// signal "there was more" would corrupt text that already fit.
+		return out
 	}
 	return "…/" + out
 }
