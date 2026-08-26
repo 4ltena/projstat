@@ -28,3 +28,17 @@ func TestProjectJSONRoundTrip(t *testing.T) {
 		t.Fatalf("round trip mismatch: %+v", got)
 	}
 }
+
+// TestSignalsDocFieldAlwaysSerializes is a regression test: Doc DocInfo used
+// to carry a json "omitempty" tag, which encoding/json never honors on a
+// non-pointer struct — the tag claimed a behavior it did not have. A zero
+// Signals must marshal "doc" like every other project, not silently omit it.
+func TestSignalsDocFieldAlwaysSerializes(t *testing.T) {
+	b, err := json.Marshal(Signals{})
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	if !bytes.Contains(b, []byte(`"doc":{}`)) {
+		t.Fatalf(`marshaled zero Signals = %s, want it to contain "doc":{}`, b)
+	}
+}

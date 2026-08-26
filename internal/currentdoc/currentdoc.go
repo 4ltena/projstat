@@ -27,8 +27,14 @@ var (
 	// half times as many projects as the bare "## 次にやること" form. The
 	// group requires an actual bracket, so headings that merely start with
 	// the keyword but continue as prose — "## Next.js の設定",
-	// "## 次回読むファイル" — still correctly fail to match.
-	nextHeadingRe   = regexp.MustCompile(`(?i)^#{1,6}\s*(次の作業|次にやること|次の一手|next steps?|next)\s*(?:[（(][^）)]*[）)])?\s*$`)
+	// "## 次回読むファイル", "## 次回に読むファイル" — still correctly fail
+	// to match: those name files to read, not work to do, and "次回" is a
+	// different word from "次の"/"次に".
+	//
+	// The keyword list also covers real forms found only after the first
+	// corpus survey: 次に着手する作業 (three sibling projects),
+	// 次のタスク, 次に着手すること, 次にやるなら, 次のtask.
+	nextHeadingRe   = regexp.MustCompile(`(?i)^#{1,6}\s*(次の作業|次にやること|次の一手|次に着手する作業|次に着手すること|次のタスク|次にやるなら|次のtask|next steps?|next)\s*(?:[（(][^）)]*[）)])?\s*$`)
 	verifyHeadingRe = regexp.MustCompile(`(?i)^#{1,6}\s*(検証|verification|verify)\s*$`)
 	updatedRe       = regexp.MustCompile(`^[-*]?\s*(?:更新|Updated)\s*[:：]\s*(\d{4}-\d{2}-\d{2})`)
 	emptyMarkers    = map[string]bool{
@@ -62,10 +68,13 @@ func Parse(text string) Doc {
 		}
 	}
 
+	// No fallback to leading prose: a document without a recognised heading,
+	// or one whose section is explicitly empty ("なし。"), yields no
+	// NextAction rather than an unrelated line from elsewhere in the body. A
+	// blank card is honest; a fabricated one is not (see git history for a
+	// real case where this fell back to the header's branch/commit line for
+	// a project that explicitly said there was nothing left).
 	d.NextAction = nextActionSection(lines)
-	if len(d.NextAction) == 0 {
-		d.NextAction = leadingProse(lines)
-	}
 	return d
 }
 
@@ -87,23 +96,6 @@ func nextActionSection(lines []string) []string {
 			break
 		}
 		if line == "" || emptyMarkers[line] {
-			continue
-		}
-		out = append(out, line)
-		if len(out) == MaxNextActionLines {
-			break
-		}
-	}
-	return out
-}
-
-// leadingProse is the fallback for documents without a "next" heading: the
-// first lines that are neither headings nor blank.
-func leadingProse(lines []string) []string {
-	var out []string
-	for _, raw := range lines {
-		line := strings.TrimSpace(raw)
-		if line == "" || strings.HasPrefix(line, "#") || emptyMarkers[line] {
 			continue
 		}
 		out = append(out, line)

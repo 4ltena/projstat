@@ -42,14 +42,30 @@ func TestParseCapsNextActionAtThreeLines(t *testing.T) {
 	}
 }
 
-func TestParseFallsBackToTheFirstThreeLines(t *testing.T) {
+// TestParseWithoutARecognizedHeadingYieldsEmptyNextAction replaces an earlier
+// test of a leading-prose fallback that has since been removed: on real data
+// the fallback produced document ledes and incident summaries, not next
+// steps, so a document without a recognized "next" heading now yields no
+// NextAction at all rather than guessing from the top of the file.
+func TestParseWithoutARecognizedHeadingYieldsEmptyNextAction(t *testing.T) {
 	in := "# HANDOFF\n\nまだ何も決まっていない。\n次に読むのは README。\n"
 	got := Parse(in)
-	if len(got.NextAction) == 0 {
-		t.Fatal("want a fallback when there is no 次の作業 heading")
+	if len(got.NextAction) != 0 {
+		t.Errorf("NextAction = %+v, want empty: no recognized next-action heading", got.NextAction)
 	}
-	if got.NextAction[0] != "まだ何も決まっていない。" {
-		t.Errorf("NextAction[0] = %q, want the first non-heading line", got.NextAction[0])
+}
+
+// TestParseEmptyNextActionSectionStaysEmptyDespiteSurroundingProse is a
+// regression test for a real defect found in codex/unity-mcp: its "## 次の作業"
+// section correctly filtered to zero lines because it said "なし。", but the
+// (now-removed) leading-prose fallback then filled NextAction with unrelated
+// header lines (branch/commit info) instead of leaving it empty. A false
+// next-action is worse than a blank one.
+func TestParseEmptyNextActionSectionStaysEmptyDespiteSurroundingProse(t *testing.T) {
+	in := "# 現況\n\n- branch: main\n- last commit: abc123\n\n## 次の作業\n\nなし。\n"
+	got := Parse(in)
+	if len(got.NextAction) != 0 {
+		t.Errorf("NextAction = %+v, want empty even though the header has other prose", got.NextAction)
 	}
 }
 
@@ -68,13 +84,22 @@ func TestParseTreatsNoneAsEmpty(t *testing.T) {
 	}
 }
 
-// TestNextHeadingRegex is a regression test for a defect in the original
-// heading regex: it end-anchored right after the keyword, so it never matched
-// "## 次にやること（再開時TODO）" — the most common real-world form of this
-// heading in the corpus under /Users/kn/File/projects, appearing roughly two
-// and a half times as often as the bare "## 次にやること" form. Each case
-// here is a heading actually seen in that corpus (or, for the negatives, a
-// heading that looks similar but is not a "what's next" section).
+// TestNextHeadingRegex is a regression test for two rounds of defects in the
+// heading regex.
+//
+// Round 1: the original regex end-anchored right after the keyword, so it
+// never matched "## 次にやること（再開時TODO）" — the most common real-world
+// form of this heading in the corpus under /Users/kn/File/projects, appearing
+// roughly two and a half times as often as the bare "## 次にやること" form.
+//
+// Round 2: after fixing the parenthetical, a corpus re-survey found 7 real
+// project roots using heading forms the keyword list still did not cover
+// (次に着手する作業 in three sibling projects, plus 次のタスク, 次に着手すること,
+// 次にやるなら, 次のtask, one project each).
+//
+// Each case here is a heading actually seen in that corpus (or, for the
+// negatives, a heading that looks similar but is not a "what's next"
+// section).
 func TestNextHeadingRegex(t *testing.T) {
 	cases := []struct {
 		name string
@@ -85,9 +110,15 @@ func TestNextHeadingRegex(t *testing.T) {
 		{"bare 次にやること", "## 次にやること", true},
 		{"次にやること with trailing parenthetical", "## 次にやること（再開時TODO）", true},
 		{"次の一手", "## 次の一手", true},
+		{"次に着手する作業", "## 次に着手する作業", true},
+		{"次のタスク", "## 次のタスク", true},
+		{"次に着手すること", "## 次に着手すること", true},
+		{"次にやるなら", "## 次にやるなら", true},
+		{"次のtask", "## 次のtask", true},
 		{"English Next Steps", "## Next Steps", true},
 		{"English next, lowercase", "## next", true},
 		{"次回読むファイル names files to read, not work to do", "## 次回読むファイル", false},
+		{"次回に読むファイル, same reason with a に inserted", "## 次回に読むファイル", false},
 		{"Next.js の設定 merely starts with the keyword", "## Next.js の設定", false},
 	}
 	for _, c := range cases {

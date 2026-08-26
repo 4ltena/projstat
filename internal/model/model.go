@@ -47,7 +47,7 @@ type Signals struct {
 	HasReadme        bool    `json:"hasReadme"`
 	DoneKeyword      bool    `json:"doneKeyword"`
 	LastActivityUnix int64   `json:"lastActivityUnix"`
-	Doc              DocInfo `json:"doc,omitempty"`
+	Doc              DocInfo `json:"doc"`
 }
 
 // Result is the classifier output for one project.
