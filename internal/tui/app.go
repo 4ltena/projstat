@@ -7,6 +7,7 @@ package tui
 
 import (
 	"fmt"
+	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -17,6 +18,7 @@ import (
 
 	"github.com/4ltena/projstat/internal/annot"
 	"github.com/4ltena/projstat/internal/board"
+	"github.com/4ltena/projstat/internal/cmuxlink"
 	"github.com/4ltena/projstat/internal/config"
 	"github.com/4ltena/projstat/internal/eventstore"
 	"github.com/4ltena/projstat/internal/model"
@@ -64,6 +66,7 @@ func Run(opts Options) error {
 	d := newDashboard(snap)
 	d.annots = store
 	d.undo = NewUndoStack(undoStackLimit)
+	d.projectsRoot = opts.Root
 	// reload is the palette-only action wired here rather than in
 	// newDashboard: it needs opts.Root, which only Run has, the same reason
 	// d.annots and d.undo are assigned here rather than built inside
@@ -208,6 +211,41 @@ type dashboard struct {
 	log        *Log
 	logView    *tview.TextView
 	logVisible bool
+
+	// confirm is "are you sure" — see modal.go's own doc comment and
+	// Confirm below. Non-nil only while the overlay is open, the same
+	// nil-as-closed convention d.prompt and d.palette already use.
+	confirm     *confirmModal
+	confirmView *tview.TextView
+	confirmRow  *tview.Flex
+	confirmCol  *tview.Flex
+
+	// runCmux executes one built cmux argv. Defaults to cmuxlink.Run in
+	// newDashboard; every test that needs to observe what o/O/r built,
+	// without ever starting a real cmux process, replaces this instead —
+	// the same seam d.reload already is for loadSnapshot (see this
+	// struct's own doc comment on that field).
+	runCmux func([]string) error
+
+	// flash is the footer's own transient status line — the one place a
+	// cmux error surfaces (see openInCmux/newCmuxWorkspace/resumeInCmux):
+	// never a modal, per this task's own brief, since a failed cmux call is
+	// not important enough to block on, only to know about. Empty once the
+	// most recent cmux call succeeded.
+	flash string
+
+	// projectsRoot is opts.Root, threaded through the same way d.reload is
+	// (see Run's own wiring) — state.Row.Path is relative to it, not to
+	// this process's own working directory (see internal/board/build.go:
+	// model.Project.Path is pc.Path straight from projects.toml, joined
+	// with root only where board.Build itself needs an absolute path).
+	// resolveProjectPath below needs this to build a real filesystem path
+	// for cmux; every test that builds a dashboard via newDashboard
+	// directly, without going through Run, leaves this "" and is expected
+	// to hand resolveProjectPath an already-absolute row.Path instead — the
+	// same nil-guard convention d.annots/d.undo/d.reload already establish
+	// for exactly this "only Run wires it" reason.
+	projectsRoot string
 }
 
 // pageBoard and pageHelp name the two layers of d.pages.
@@ -227,8 +265,15 @@ const (
 	pageBoard      = "board"
 	pageHelp       = "help"
 	pagePalette    = "palette"
+	pageConfirm    = "confirm"
 	logPanelHeight = 6
 	logCapacity    = 500
+
+	// confirmWidth is the confirm overlay's own fixed column budget, the
+	// same clamped-down-on-a-narrow-terminal treatment paletteWidth gets
+	// below. Narrower than paletteWidth: this box holds a title and one
+	// question line, never a scrolling list.
+	confirmWidth = 48
 
 	// paletteWidth is the overlay's own fixed column budget, clamped down by
 	// refreshPalette on a narrower terminal — wide enough to show a label
@@ -304,6 +349,26 @@ func newDashboard(snap state.Snapshot) *dashboard {
 		AddItem(d.paletteRow, 0, 1, true).
 		AddItem(nil, 0, 1, false)
 
+	// The confirm overlay: the same centered-Flex-over-a-bordered-TextView
+	// recipe d.paletteView/paletteRow/paletteCol above already uses, sized
+	// for one title and one question line instead of a filtered list — see
+	// refreshConfirm's own doc comment for the exact sizes.
+	d.confirmView = newPanelView()
+	d.confirmRow = tview.NewFlex().SetDirection(tview.FlexRow).
+		AddItem(nil, 0, 1, false).
+		AddItem(d.confirmView, 0, 1, true).
+		AddItem(nil, 0, 1, false)
+	d.confirmCol = tview.NewFlex().SetDirection(tview.FlexColumn).
+		AddItem(nil, 0, 1, false).
+		AddItem(d.confirmRow, 0, 1, true).
+		AddItem(nil, 0, 1, false)
+
+	// cmuxlink.Run is the real default; every wiring test that needs to
+	// observe what o/O/r actually built replaces this field instead — see
+	// its own doc comment above, and cmuxlink's own: "tests must never
+	// execute cmux."
+	d.runCmux = cmuxlink.Run
+
 	d.sideFlex = tview.NewFlex().SetDirection(tview.FlexRow)
 	d.panelsFlex = tview.NewFlex().SetDirection(tview.FlexColumn)
 	d.root = tview.NewFlex().SetDirection(tview.FlexRow).
@@ -318,7 +383,8 @@ func newDashboard(snap state.Snapshot) *dashboard {
 	d.pages = tview.NewPages().
 		AddPage(pageBoard, d.root, true, true).
 		AddPage(pageHelp, d.helpView, true, false).
-		AddPage(pagePalette, d.paletteCol, true, false)
+		AddPage(pagePalette, d.paletteCol, true, false).
+		AddPage(pageConfirm, d.confirmCol, true, false)
 
 	return d
 }
@@ -469,6 +535,21 @@ func (d *dashboard) chromeKeys() BindingSet {
 		// loop with no way further back.
 		Binding{Keys: []string{"z"}, Description: "undo", Handler: func() error { d.applyUndo(); return nil }},
 		Binding{Keys: []string{"Z"}, Description: "redo", Handler: func() error { d.applyRedo(); return nil }},
+	)
+	// o, O, and r hand off to cmux — see cmuxlink's own doc comment: this
+	// package owns no process of its own, cmux does. Registered only when
+	// cmux is actually on PATH (cmuxlink.Available), not disabled-with-an-
+	// error: the bottom bar and the ? screen both generate from exactly
+	// this BindingSet, so a key that cannot work must never be advertised
+	// in the first place (see this task's own brief).
+	if cmuxlink.Available() {
+		bs = append(bs,
+			Binding{Keys: []string{"o"}, Description: "open in cmux", Handler: d.openInCmux},
+			Binding{Keys: []string{"O"}, Description: "new workspace", Handler: d.newCmuxWorkspace},
+			Binding{Keys: []string{"r"}, Description: "resume session", Handler: d.resumeInCmux},
+		)
+	}
+	bs = append(bs,
 		Binding{Keys: []string{"/"}, Description: "search", DisplayOnScreen: true, Handler: func() error { d.startSearch(); return nil }},
 		Binding{Keys: []string{"Ctrl+S"}, Description: "filter", DisplayOnScreen: true, Handler: func() error { d.startFilter(); return nil }},
 		// ? is the escape hatch: DisplayOnScreen so footerText's
@@ -1154,6 +1235,256 @@ func (d *dashboard) refreshPalette(totalW, totalH int) {
 	d.paletteView.SetText(strings.Join(lines, "\n"))
 }
 
+// Confirm opens the small centered "are you sure" overlay: title is the
+// action's name (also NeedsConfirmation's own key into unconfirmed — see
+// modal.go), question is the one line shown under it, and onYes runs once
+// enter confirms — never on esc, which only closes the overlay.
+//
+// Guarded by d.layout.Modal() != nil the same way openPalette already is:
+// pressing O or r while some other modal already has focus (search, help,
+// the palette, or a confirm already open) must not steal focus out from
+// under it.
+func (d *dashboard) Confirm(title, question string, onYes func() error) {
+	if d.layout.Modal() != nil {
+		return
+	}
+	c := &confirmModal{title: title, question: question}
+	c.onYes = onYes
+	c.onDone = d.closeConfirm
+	d.confirm = c
+	d.layout.SetModal(c)
+	d.pages.ShowPage(pageConfirm)
+}
+
+// closeConfirm is the reverse of Confirm: release modal focus and hide the
+// overlay page, the same two-part mechanism closeHelp/closePalette already
+// use.
+func (d *dashboard) closeConfirm() {
+	d.layout.ClearModal()
+	d.pages.HidePage(pageConfirm)
+	d.confirm = nil
+}
+
+// refreshConfirm fills d.confirmView for one frame and sizes confirmRow/
+// confirmCol to fit exactly a title, a blank separator, the question line,
+// and a one-line hint — never a scrolling list, so unlike refreshPalette
+// this has no cursor or filtered-count math to redo per frame.
+func (d *dashboard) refreshConfirm(totalW, totalH int) {
+	c := d.confirm
+	if c == nil {
+		return
+	}
+
+	width := confirmWidth
+	if avail := totalW - 4; width > avail {
+		width = avail
+	}
+	if width < 12 {
+		width = 12
+	}
+	innerW := width - 2
+	if innerW < 0 {
+		innerW = 0
+	}
+
+	lines := []string{
+		render.Pad(c.question, innerW),
+		render.Pad("", innerW),
+		render.Pad("enter confirm   esc cancel", innerW),
+	}
+
+	height := len(lines) + 2
+	if avail := totalH - 2; height > avail {
+		height = avail
+	}
+	if height < 3 {
+		height = 3
+	}
+
+	d.confirmRow.ResizeItem(d.confirmView, height, 0)
+	d.confirmCol.ResizeItem(d.confirmRow, width, 0)
+
+	d.confirmView.SetTitle(c.title)
+	d.confirmView.SetText(strings.Join(lines, "\n"))
+}
+
+// runCmuxLogged runs one cmux command through d.runCmux, logging both the
+// attempt and its outcome — the brief's own rule for these keys: a cmux call
+// starts a process on the user's machine, and that is never silent either
+// way. An error lands in the log and the footer's own flash message, never
+// in a modal — the failure is not important enough to block on, only to
+// know about.
+func (d *dashboard) runCmuxLogged(label string, args []string) error {
+	d.log.Add("cmux", label)
+	if err := d.runCmux(args); err != nil {
+		d.log.Add("cmux", fmt.Sprintf("%s failed: %v", label, err))
+		d.flash = fmt.Sprintf("cmux: %v", err)
+		return err
+	}
+	d.log.Add("cmux", label+" done")
+	d.flash = ""
+	return nil
+}
+
+// resolveProjectPath turns a row's path into a real filesystem path cmux can
+// open: joined with root first when it is relative — state.Row.Path is
+// relative to the board's -root, the same convention
+// internal/board/build.go's own model.Project.Path already follows
+// (`filepath.Join(root, filepath.FromSlash(pc.Path))`) — then made absolute
+// and, best-effort, symlink-resolved (falling back to the plain absolute
+// path when EvalSymlinks fails, e.g. a path that does not exist on this
+// machine). A row.Path that already arrives absolute (every test in this
+// package that builds a dashboard via newDashboard directly, never through
+// Run, uses one) passes through root untouched — filepath.IsAbs is checked
+// first for exactly that reason. The same normalization selfWorkspacePath
+// applies to the board's own directory below, so the two are comparable.
+func resolveProjectPath(root, path string) (string, error) {
+	full := path
+	if !filepath.IsAbs(path) {
+		full = filepath.Join(root, filepath.FromSlash(path))
+	}
+	abs, err := filepath.Abs(full)
+	if err != nil {
+		return "", err
+	}
+	if resolved, err := filepath.EvalSymlinks(abs); err == nil {
+		return resolved, nil
+	}
+	return abs, nil
+}
+
+// selfWorkspacePath is the board's own process directory, normalized the
+// same way resolveProjectPath normalizes a project's — used only to answer
+// "is the project o is about to focus the one I am already sitting in",
+// which is what rule #3 this task's own brief sets out ("the board must not
+// focus its own workspace") actually requires answering. Compared by path,
+// not by cmux workspace id: cmuxlink.SelfWorkspaceID reads CMUX_WORKSPACE_ID
+// straight off the environment cmux already injected into this very
+// process — "without asking cmux anything", per that same brief — and
+// nothing in state.Row carries a workspace id to compare it against instead.
+// When this process was launched from inside a project's own cmux pane (the
+// way this user actually develops projstat itself), that project's row's
+// path is exactly this value, and CMUX_WORKSPACE_ID is exactly that pane's
+// own workspace.
+func selfWorkspacePath() (string, error) {
+	wd, err := os.Getwd()
+	if err != nil {
+		return "", err
+	}
+	if resolved, err := filepath.EvalSymlinks(wd); err == nil {
+		return resolved, nil
+	}
+	return wd, nil
+}
+
+// openInCmux is "o": move to the selected project's own cmux workspace.
+// cmuxlink.OpenArgs is cmux's own "open a path" invocation — see its own
+// doc comment for why that, and not the `open` subcommand, is what actually
+// focuses (or creates, if none exists yet) a directory's workspace — so
+// there is nothing here to decide between "select" and "create" ourselves.
+// Never confirms (NeedsConfirmation("open in cmux") is false): moving focus
+// is exactly the case this task's own brief carves out as safe.
+func (d *dashboard) openInCmux() error {
+	if !cmuxlink.Available() {
+		return nil
+	}
+	row, ok := d.selectedRow()
+	if !ok {
+		return nil
+	}
+	abs, err := resolveProjectPath(d.projectsRoot, row.Path)
+	if err != nil {
+		d.log.Add("cmux", fmt.Sprintf("open failed for %s: %v", row.Path, err))
+		return nil
+	}
+	if cmuxlink.SelfWorkspaceID() != "" {
+		if self, err := selfWorkspacePath(); err == nil && self == abs {
+			d.log.Add("cmux", fmt.Sprintf("already in %s's workspace", row.Name))
+			return nil
+		}
+	}
+	run := func() error { return d.runCmuxLogged("open "+row.Name, cmuxlink.OpenArgs(abs)) }
+	if NeedsConfirmation("open in cmux") {
+		d.Confirm("open in cmux", fmt.Sprintf("Open %s in cmux?", row.Name), run)
+		return nil
+	}
+	return run()
+}
+
+// newCmuxWorkspace is "O": build the selected project's two-pane workspace
+// (agent left, lazygit right — see cmuxlink.NewWorkspaceArgs) from scratch.
+// Always confirms: "new workspace" is absent from unconfirmed (modal.go), so
+// NeedsConfirmation defaults it to true — starting a workspace and two
+// processes is exactly what that default exists to guard.
+func (d *dashboard) newCmuxWorkspace() error {
+	if !cmuxlink.Available() {
+		return nil
+	}
+	row, ok := d.selectedRow()
+	if !ok {
+		return nil
+	}
+	abs, err := resolveProjectPath(d.projectsRoot, row.Path)
+	if err != nil {
+		d.log.Add("cmux", fmt.Sprintf("new workspace failed for %s: %v", row.Path, err))
+		return nil
+	}
+	run := func() error {
+		for _, args := range cmuxlink.NewWorkspaceArgs(abs, row.Name) {
+			if err := d.runCmuxLogged("new workspace "+row.Name, args); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	if NeedsConfirmation("new workspace") {
+		d.Confirm("new workspace", fmt.Sprintf("Open a new cmux workspace for %s?", row.Name), run)
+		return nil
+	}
+	return run()
+}
+
+// resumeInCmux is "r": reopen the selected project's live session in a new
+// cmux workspace via cmuxlink.ResumeArgs. A no-op when nothing is selected
+// or the selected row has no live session — there is nothing to resume, and
+// this package has no "past conversation" list of its own to fall back to
+// (see this task's own report).
+//
+// engine is hardcoded to "claude": state.Row's Session carries no engine of
+// its own, and every hook this repo installs today is Claude Code's own
+// (internal/hooksetup does not yet set up Codex hooks) — see this task's
+// own report for the gap this leaves once a Codex-sourced Session exists.
+//
+// Always confirms, for the same reason newCmuxWorkspace does: "resume
+// session" is absent from unconfirmed, so it defaults to asking — starting
+// an agent is exactly what that default exists to guard.
+func (d *dashboard) resumeInCmux() error {
+	if !cmuxlink.Available() {
+		return nil
+	}
+	row, ok := d.selectedRow()
+	if !ok || row.Session == nil {
+		return nil
+	}
+	abs, err := resolveProjectPath(d.projectsRoot, row.Path)
+	if err != nil {
+		d.log.Add("cmux", fmt.Sprintf("resume failed for %s: %v", row.Path, err))
+		return nil
+	}
+	const engine = "claude"
+	args, err := cmuxlink.ResumeArgs(abs, engine, row.Session.SID)
+	if err != nil {
+		d.log.Add("cmux", fmt.Sprintf("resume refused: %v", err))
+		return nil
+	}
+	run := func() error { return d.runCmuxLogged("resume "+row.Name, args) }
+	if NeedsConfirmation("resume session") {
+		d.Confirm("resume session", fmt.Sprintf("Resume %s in a new cmux workspace?", row.Name), run)
+		return nil
+	}
+	return run()
+}
+
 // toggleLog is "@": show or hide the command log panel. Unlike help it is
 // not modal — it carries no Bindings() of its own and never takes focus, so
 // whatever panel is focused keeps acting on every key exactly as before.
@@ -1223,6 +1554,10 @@ func (d *dashboard) redraw(tcell.Screen) bool {
 		d.refreshPalette(totalW, totalH)
 	}
 
+	if d.confirm != nil {
+		d.refreshConfirm(totalW, totalH)
+	}
+
 	panelsHeight := totalH - 1 - logHeight // the status bar's own fixed row, and the log panel's when open
 	if panelsHeight < 0 {
 		panelsHeight = 0
@@ -1288,7 +1623,9 @@ func (d *dashboard) redraw(tcell.Screen) bool {
 // footerText is the bottom row: the prompt's own composing line while "/"
 // or Ctrl+S is open (see prompt.Line), the focused panel's confirmed search
 // status while one is active (Search.Status — the same "matches for ... (X
-// of N)" line search_test.go covers), or the ordinary keybinding hints
+// of N)" line search_test.go covers), the most recent cmux failure while one
+// is unresolved (d.flash — see runCmuxLogged: this task's own brief puts a
+// cmux error here, never in a modal), or the ordinary keybinding hints
 // otherwise. Exactly one of these applies at a time, checked in that order.
 func (d *dashboard) footerText(w int) string {
 	if d.prompt != nil {
@@ -1296,6 +1633,9 @@ func (d *dashboard) footerText(w int) string {
 	}
 	if st, ok := d.layout.Focused().(searchTarget); ok && st.SearchConfirmed() {
 		return render.Pad(" "+st.SearchStatusText(), w)
+	}
+	if d.flash != "" {
+		return render.Pad(" "+d.flash, w)
 	}
 	return StatusBar(focusedBindings(d.layout.Focused()), d.globalBarKeys(), w)
 }
