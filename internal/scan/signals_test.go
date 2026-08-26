@@ -16,6 +16,13 @@ func write(t *testing.T, path, content string) {
 	}
 }
 
+func mkdir(t *testing.T, path string) {
+	t.Helper()
+	if err := os.MkdirAll(path, 0o700); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestCollect_LooseCode(t *testing.T) {
 	// 生の index.html だけのプロジェクト → コード持ち(web)とみなす
 	htmlDir := t.TempDir()
@@ -132,5 +139,48 @@ func TestCollect_DoneKeywordRequiresAnExplicitMarker(t *testing.T) {
 				t.Fatalf("DoneKeyword = %v, want %v", got, tt.want)
 			}
 		})
+	}
+}
+
+func TestCollectPrefersProgressLedgerOverPlan(t *testing.T) {
+	dir := t.TempDir()
+	mkdir(t, filepath.Join(dir, ".superpowers/sdd"))
+	mkdir(t, filepath.Join(dir, "docs/superpowers/plans"))
+	write(t, filepath.Join(dir, ".superpowers/sdd/progress.md"),
+		"- [x] Task 1: ledger work — complete\n")
+	write(t, filepath.Join(dir, "docs/superpowers/plans/2026-08-01-plan.md"),
+		"## Task 1: plan work\n## Task 2: more plan work\n")
+
+	s := Collect(dir)
+	if s.TasksSource != "progress" {
+		t.Errorf("TasksSource = %q, want progress", s.TasksSource)
+	}
+	if len(s.Tasks) != 1 || s.Tasks[0].Title != "ledger work" {
+		t.Errorf("got %+v, want the ledger row", s.Tasks)
+	}
+}
+
+func TestCollectFallsBackToTheNewestPlan(t *testing.T) {
+	dir := t.TempDir()
+	mkdir(t, filepath.Join(dir, "docs/superpowers/plans"))
+	write(t, filepath.Join(dir, "docs/superpowers/plans/2026-07-01-old.md"),
+		"## Task 1: old work\n")
+	write(t, filepath.Join(dir, "docs/superpowers/plans/2026-08-01-new.md"),
+		"## Task 1: new work\n## Task 2: also new\n")
+
+	s := Collect(dir)
+	if s.TasksSource != "plan" {
+		t.Errorf("TasksSource = %q, want plan", s.TasksSource)
+	}
+	if len(s.Tasks) != 2 || s.Tasks[0].Title != "new work" {
+		t.Errorf("got %+v, want the newest plan's rows", s.Tasks)
+	}
+}
+
+func TestCollectReportsNoTasksWhenNeitherSourceExists(t *testing.T) {
+	dir := t.TempDir()
+	s := Collect(dir)
+	if s.TasksSource != "" || len(s.Tasks) != 0 {
+		t.Errorf("TasksSource=%q Tasks=%+v, want empty", s.TasksSource, s.Tasks)
 	}
 }

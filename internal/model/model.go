@@ -20,6 +20,9 @@ type Signals struct {
 	TasksComplete    int    `json:"tasksComplete"`
 	AllComplete      bool   `json:"allComplete"`
 	ReadyToMerge     bool   `json:"readyToMerge"`
+	Tasks            []Task `json:"tasks,omitempty"`
+	TasksSource      string `json:"tasksSource,omitempty"` // progress / plan
+	TasksTruncated   bool   `json:"tasksTruncated,omitempty"`
 	HasFinalfix      bool   `json:"hasFinalfix"`
 	IsGitRepo        bool   `json:"isGitRepo"`
 	CommitCount      int    `json:"commitCount"`
