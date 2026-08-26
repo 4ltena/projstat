@@ -222,7 +222,15 @@ func Detail(r state.Row, w int) []string {
 	}
 
 	if r.Signals.TasksTotal > 0 || len(r.Signals.Tasks) > 0 {
-		add("tasks %d/%d", r.Signals.TasksComplete, r.Signals.TasksTotal)
+		if r.Signals.TasksCountsAreReal() {
+			add("tasks %d/%d", r.Signals.TasksComplete, r.Signals.TasksTotal)
+		} else {
+			// A plan-sourced row's TasksTotal/TasksComplete are always 0 —
+			// not a real "0 of 0" ratio, just this source never counting
+			// completion (see model.Signals.TasksCountsAreReal). Printing
+			// the ratio line here would show that 0/0 above real rows.
+			add("tasks (from latest plan)")
+		}
 		for _, task := range r.Signals.Tasks {
 			add("  %s %-3d %s", taskMark(task.State), task.Number, task.Title)
 		}

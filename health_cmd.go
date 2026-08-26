@@ -316,7 +316,8 @@ func renderHealth(w io.Writer, report healthReport) {
 			fmt.Fprintf(w, "  reason: %s\n", reason)
 		}
 		renderNextAction(w, row.NextAction)
-		renderTasks(w, row.Tasks, row.TasksComplete, row.TasksTotal, row.TasksSource)
+		countsAreReal := (model.Signals{TasksSource: row.TasksSource}).TasksCountsAreReal()
+		renderTasks(w, row.Tasks, row.TasksComplete, row.TasksTotal, countsAreReal)
 	}
 
 	fmt.Fprintf(w, "\nActive projects (%d)\n", len(report.Active))
@@ -379,18 +380,18 @@ func wrapRunes(s string, width int) []string {
 	return out
 }
 
-// renderTasks prints the task rows for one attention project. When source is
-// "progress", complete/total is a real completion ratio and is shown as one.
-// Any other source (currently only "plan") means the rows came from a plan's
-// checkboxes, which track steps a worker ticks off rather than completion —
-// total/complete are always 0 for that source (see model.Signals.TasksSource)
-// and printing them as a ratio would read as "0 of 0 tasks" above a list of
-// tasks. Instead say where the rows came from and how many there are.
-func renderTasks(w io.Writer, tasks []model.Task, complete, total int, source string) {
+// renderTasks prints the task rows for one attention project. When
+// countsAreReal (model.Signals.TasksCountsAreReal) is true, complete/total is
+// a real completion ratio and is shown as one. Otherwise the rows came from a
+// plan's checkboxes, which track steps a worker ticks off rather than
+// completion — total/complete are always 0 in that case, and printing them
+// as a ratio would read as "0 of 0 tasks" above a list of tasks. Instead say
+// where the rows came from and how many there are.
+func renderTasks(w io.Writer, tasks []model.Task, complete, total int, countsAreReal bool) {
 	if len(tasks) == 0 {
 		return
 	}
-	if source == "progress" {
+	if countsAreReal {
 		fmt.Fprintf(w, "  tasks (%d/%d):\n", complete, total)
 	} else {
 		fmt.Fprintf(w, "  tasks (%d, from latest plan):\n", len(tasks))

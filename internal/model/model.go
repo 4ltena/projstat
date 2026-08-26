@@ -32,8 +32,8 @@ type Signals struct {
 	AllComplete   bool   `json:"allComplete"`
 	ReadyToMerge  bool   `json:"readyToMerge"`
 	Tasks         []Task `json:"tasks,omitempty"`
-	// TasksSource is "progress" or "plan". Collected ahead of a consumer:
-	// nothing in the tree reads it yet.
+	// TasksSource is "progress" or "plan" — see TasksCountsAreReal, the rule
+	// that reads this field so every consumer applies it the same way.
 	TasksSource     string `json:"tasksSource,omitempty"`
 	TasksTruncated  bool   `json:"tasksTruncated,omitempty"`
 	HasFinalfix     bool   `json:"hasFinalfix"`
@@ -59,6 +59,20 @@ type Signals struct {
 	LastActivityUnix  int64   `json:"lastActivityUnix"`
 	Doc               DocInfo `json:"doc"`
 }
+
+// TasksCountsAreReal reports whether TasksTotal/TasksComplete is an actual
+// completion ratio rather than a placeholder that happens to be present.
+//
+// When a project has no progress.md, task rows are collected from its
+// newest plan document instead — but a plan's checkboxes track steps a
+// worker ticks off, not completion, so scan deliberately never lets that
+// source feed TasksTotal/TasksComplete (see internal/scan/signals.go): both
+// stay 0 for a "plan" source even though Tasks itself is non-empty. Only
+// "progress" (the project's own ledger) is a real ratio. Every renderer
+// that shows a tasks count — render.Detail, health_cmd.go's renderTasks —
+// must call this rather than re-deriving the same rule, which is what let
+// it drift out of render.Detail once already.
+func (s Signals) TasksCountsAreReal() bool { return s.TasksSource == "progress" }
 
 // Result is the classifier output for one project.
 type Result struct {

@@ -131,6 +131,50 @@ func TestDetailCapsTheNextActionBlock(t *testing.T) {
 	}
 }
 
+// TestDetailOmitsTheRatioForAPlanSourcedRow covers the defect visible in a
+// real tmux run: a project with no progress.md gets its task rows from its
+// newest plan document instead, and TasksTotal/TasksComplete stay 0 for that
+// source (model.Signals.TasksCountsAreReal) — printing them as "tasks 0/0"
+// above nine real task rows misrepresents the project as having none done
+// out of none. Detail must say the rows came from a plan instead.
+func TestDetailOmitsTheRatioForAPlanSourcedRow(t *testing.T) {
+	r := goldenRows()[0]
+	r.Signals.TasksSource = "plan"
+	r.Signals.TasksTotal = 0
+	r.Signals.TasksComplete = 0
+	r.Signals.Tasks = []model.Task{
+		{Number: 1, Title: "first plan step", State: "pending"},
+		{Number: 2, Title: "second plan step", State: "in-progress"},
+	}
+
+	joined := strings.Join(Detail(r, 80), "\n")
+	if strings.Contains(joined, "0/0") {
+		t.Errorf("Detail rendered a meaningless 0/0 ratio for a plan-sourced row:\n%s", joined)
+	}
+	if !strings.Contains(joined, "from latest plan") {
+		t.Errorf("Detail did not say the task rows came from a plan:\n%s", joined)
+	}
+	for _, want := range []string{"first plan step", "second plan step"} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("Detail dropped a real plan-sourced task row %q:\n%s", want, joined)
+		}
+	}
+}
+
+// TestDetailShowsTheRatioForAProgressSourcedRow is the other half: a real
+// completion ratio (TasksSource == "progress") must still be shown as one.
+func TestDetailShowsTheRatioForAProgressSourcedRow(t *testing.T) {
+	r := goldenRows()[0]
+	r.Signals.TasksSource = "progress"
+	r.Signals.TasksTotal = 8
+	r.Signals.TasksComplete = 2
+
+	joined := strings.Join(Detail(r, 80), "\n")
+	if !strings.Contains(joined, "tasks 2/8") {
+		t.Errorf("Detail did not show the real completion ratio for a progress-sourced row:\n%s", joined)
+	}
+}
+
 func TestDetailGolden(t *testing.T) {
 	r := goldenRows()[0]
 	for _, w := range []int{40, 80} {
@@ -222,7 +266,7 @@ func goldenRows() []state.Row {
 				IsGitRepo: true, Branch: "feat/console", OnFeatureBranch: true,
 				Dirty: true, CommitCount: 59, HasUpstream: true, Ahead: 3,
 				LastActivityUnix: now - 37*86400,
-				TasksTotal:       9, TasksComplete: 4,
+				TasksTotal:       9, TasksComplete: 4, TasksSource: "progress",
 				Doc: model.DocInfo{
 					Source:      "docs/superpowers/CURRENT.md",
 					UpdatedUnix: now - 37*86400,

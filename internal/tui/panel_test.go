@@ -49,6 +49,39 @@ func TestAttentionOnAnEmptyBoardSaysSo(t *testing.T) {
 	}
 }
 
+// TestTasksRendersAPlanSourcedProjectWithoutAFalseRatio covers the same
+// defect render.Detail had (see render_test.go's
+// TestDetailOmitsTheRatioForAPlanSourcedRow) from the Tasks panel's side:
+// render.TaskList itself never prints a ratio, so there is nothing to
+// literally fix here, but nothing exercised a plan-sourced project through
+// this panel either — which is exactly how the Detail defect survived
+// unnoticed. This is the regression guard for both.
+func TestTasksRendersAPlanSourcedProjectWithoutAFalseRatio(t *testing.T) {
+	p := NewTasks()
+	row := state.Row{
+		Path: "tools/plansourced",
+		Signals: model.Signals{
+			TasksSource: "plan", TasksTotal: 0, TasksComplete: 0,
+			Tasks: []model.Task{
+				{Number: 1, Title: "first plan step", State: "pending"},
+				{Number: 2, Title: "second plan step", State: "in-progress"},
+			},
+		},
+	}
+	p.SetProject(row)
+
+	lines := p.Render(state.Snapshot{TakenAt: 1}, 40, 10)
+	joined := strings.Join(lines, "\n")
+	if strings.Contains(joined, "0/0") {
+		t.Errorf("Tasks panel rendered a meaningless 0/0 ratio for a plan-sourced project:\n%s", joined)
+	}
+	for _, want := range []string{"first plan step", "second plan step"} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("Tasks panel dropped a real plan-sourced task row %q:\n%s", want, joined)
+		}
+	}
+}
+
 // attentionSnapshot builds a snapshot with two rows that qualify for
 // Attention(): an off-track project stalled on a feature branch, and an
 // at-risk one with uncommitted changes. Both patterns are exactly the ones
@@ -71,7 +104,7 @@ func attentionSnapshot() state.Snapshot {
 			Signals: model.Signals{
 				IsGitRepo: true, Branch: "feat/console", OnFeatureBranch: true,
 				HasUpstream: true, Ahead: 1, LastActivityUnix: day(37),
-				TasksTotal: 2, TasksComplete: 1,
+				TasksTotal: 2, TasksComplete: 1, TasksSource: "progress",
 				Tasks: []model.Task{
 					{Number: 1, Title: "PTY lifecycle", State: "complete"},
 					{Number: 2, Title: "layout wiring", State: "in-progress"},

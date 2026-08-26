@@ -245,7 +245,7 @@ func TestRenderTasksCap(t *testing.T) {
 		tasks = append(tasks, model.Task{Number: i, Title: "task", State: "pending"})
 	}
 	var buf bytes.Buffer
-	renderTasks(&buf, tasks, 2, 8, "progress")
+	renderTasks(&buf, tasks, 2, 8, true)
 	out := buf.String()
 
 	for i := 1; i <= 5; i++ {
@@ -269,7 +269,7 @@ func TestRenderTasksCap(t *testing.T) {
 func TestRenderTasksProgressSourceShowsRatio(t *testing.T) {
 	tasks := []model.Task{{Number: 1, Title: "task", State: "done"}}
 	var buf bytes.Buffer
-	renderTasks(&buf, tasks, 2, 8, "progress")
+	renderTasks(&buf, tasks, 2, 8, true)
 	out := buf.String()
 	if !strings.Contains(out, "tasks (2/8):") {
 		t.Errorf("output = %q, want it to contain the completion ratio \"tasks (2/8):\"", out)
@@ -288,7 +288,7 @@ func TestRenderTasksPlanSourceOmitsRatio(t *testing.T) {
 		tasks = append(tasks, model.Task{Number: i, Title: "task", State: "pending"})
 	}
 	var buf bytes.Buffer
-	renderTasks(&buf, tasks, 0, 0, "plan")
+	renderTasks(&buf, tasks, 0, 0, false)
 	out := buf.String()
 	if strings.Contains(out, "0/0") {
 		t.Errorf("output = %q, must not render a meaningless 0/0 ratio for a plan source", out)
