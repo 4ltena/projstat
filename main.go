@@ -41,6 +41,8 @@ func main() {
 			os.Exit(runSessions(os.Args[2:], os.Stdout, os.Stderr))
 		case "classify":
 			os.Exit(runClassify(os.Args[2:], os.Stdout, os.Stderr))
+		case "health":
+			os.Exit(runHealth(os.Args[2:], os.Stdout, os.Stderr))
 		case "audit":
 			os.Exit(runAudit(os.Args[2:], os.Stdout, os.Stderr))
 		}
