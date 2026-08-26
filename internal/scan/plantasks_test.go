@@ -1,6 +1,8 @@
 package scan
 
 import (
+	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/4ltena/projstat/internal/model"
@@ -16,7 +18,7 @@ func TestParsePlanTasks(t *testing.T) {
 		"\n" +
 		"- [ ] Task 3: derive health\n"
 
-	got := ParsePlanTasks(in)
+	got, truncated := ParsePlanTasks(in)
 	want := []model.Task{
 		{Number: 1, Title: "extract the board", State: "pending"},
 		{Number: 2, Title: "parse the status header", State: "pending"},
@@ -30,18 +32,21 @@ func TestParsePlanTasks(t *testing.T) {
 			t.Errorf("task %d: got %+v, want %+v", i, got[i], want[i])
 		}
 	}
+	if truncated {
+		t.Error("want truncated=false when the cap is not hit")
+	}
 }
 
 func TestParsePlanTasksIgnoresStepLines(t *testing.T) {
 	in := "- [ ] **Step 1: Write the failing test**\n- [x] Step 2: run it\n"
-	if got := ParsePlanTasks(in); len(got) != 0 {
+	if got, _ := ParsePlanTasks(in); len(got) != 0 {
 		t.Errorf("step lines are not tasks, got %+v", got)
 	}
 }
 
 func TestParsePlanTasksMarksCheckedBoxesComplete(t *testing.T) {
 	in := "- [x] Task 1: done work\n- [ ] Task 2: open work\n"
-	got := ParsePlanTasks(in)
+	got, _ := ParsePlanTasks(in)
 	if len(got) != 2 {
 		t.Fatalf("got %d, want 2", len(got))
 	}
@@ -73,7 +78,7 @@ func TestParsePlanTasksIgnoresFencedExamples(t *testing.T) {
 		"\n" +
 		"### Task 24: real task after the fence\n"
 
-	got := ParsePlanTasks(in)
+	got, _ := ParsePlanTasks(in)
 	want := []model.Task{
 		{Number: 23, Title: "real task before the fence", State: "pending"},
 		{Number: 24, Title: "real task after the fence", State: "pending"},
@@ -90,5 +95,23 @@ func TestParsePlanTasksIgnoresFencedExamples(t *testing.T) {
 		if task.Number == 4 {
 			t.Fatalf("fenced example line leaked through as a task: %+v", got)
 		}
+	}
+}
+
+// TestParsePlanTasks_TaskRowsAreCappedAt200 mirrors
+// TestParseProgress_TaskRowsAreCappedAt200: ParsePlanTasks must report
+// truncation the same way ParseProgress does, so Collect can set
+// Signals.TasksTruncated correctly regardless of which source fed the board.
+func TestParsePlanTasks_TaskRowsAreCappedAt200(t *testing.T) {
+	var b strings.Builder
+	for i := 1; i <= 250; i++ {
+		fmt.Fprintf(&b, "## Task %d: work\n", i)
+	}
+	got, truncated := ParsePlanTasks(b.String())
+	if len(got) != 200 {
+		t.Errorf("got %d tasks, want the cap of 200", len(got))
+	}
+	if !truncated {
+		t.Error("want truncated=true when the cap is hit")
 	}
 }

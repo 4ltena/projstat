@@ -1,8 +1,10 @@
 package scan
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -174,6 +176,32 @@ func TestCollectFallsBackToTheNewestPlan(t *testing.T) {
 	}
 	if len(s.Tasks) != 2 || s.Tasks[0].Title != "new work" {
 		t.Errorf("got %+v, want the newest plan's rows", s.Tasks)
+	}
+}
+
+// TestCollectSetsTasksTruncatedFromAPlanToo is a regression test: Collect
+// used to set TasksTruncated only on the progress.md ledger path, leaving it
+// false even when a plan supplied more than MaxTaskRows rows. A renderer
+// reading TasksTruncated to print "… more rows not shown" would then say
+// nothing was hidden when 50 rows actually were.
+func TestCollectSetsTasksTruncatedFromAPlanToo(t *testing.T) {
+	dir := t.TempDir()
+	mkdir(t, filepath.Join(dir, "docs/superpowers/plans"))
+	var body strings.Builder
+	for i := 1; i <= 250; i++ {
+		fmt.Fprintf(&body, "## Task %d: work\n", i)
+	}
+	write(t, filepath.Join(dir, "docs/superpowers/plans/2026-08-01-big.md"), body.String())
+
+	s := Collect(dir)
+	if s.TasksSource != "plan" {
+		t.Fatalf("TasksSource = %q, want plan", s.TasksSource)
+	}
+	if len(s.Tasks) != 200 {
+		t.Errorf("got %d tasks, want the cap of 200", len(s.Tasks))
+	}
+	if !s.TasksTruncated {
+		t.Error("want TasksTruncated when a plan supplies more than 200 rows")
 	}
 }
 

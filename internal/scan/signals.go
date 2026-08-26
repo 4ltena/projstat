@@ -45,13 +45,14 @@ func Collect(absDir string) model.Signals {
 		s.AllComplete, s.ReadyToMerge = p.AllComplete, p.ReadyToMerge
 		s.Tasks, s.TasksTruncated = p.Tasks, p.TasksTruncated
 		s.TasksSource = "progress"
-	} else if tasks := newestPlanTasks(filepath.Join(absDir, "docs/superpowers/plans")); len(tasks) > 0 {
+	} else if tasks, truncated := newestPlanTasks(filepath.Join(absDir, "docs/superpowers/plans")); len(tasks) > 0 {
 		// Secondary source only. Counts stay zero: a plan's checkboxes track
 		// steps a worker ticks off as it goes, and feeding them into
 		// TasksTotal/TasksComplete would move the classifier, which this
 		// change must not do.
 		s.Tasks = tasks
 		s.TasksSource = "plan"
+		s.TasksTruncated = truncated
 	}
 	if _, err := os.Stat(filepath.Join(sddDir, "finalfix-report.md")); err == nil {
 		s.HasFinalfix = true
@@ -207,10 +208,10 @@ func countDatedMarkdown(dir string) (int, string) {
 
 // newestPlanTasks reads task rows from the plan whose filename carries the
 // latest date. Filenames are the only ordering a plan directory has.
-func newestPlanTasks(dir string) []model.Task {
+func newestPlanTasks(dir string) ([]model.Task, bool) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
-		return nil
+		return nil, false
 	}
 	newest, newestDate := "", ""
 	for _, e := range entries {
@@ -224,11 +225,11 @@ func newestPlanTasks(dir string) []model.Task {
 		newest, newestDate = e.Name(), d
 	}
 	if newest == "" {
-		return nil
+		return nil, false
 	}
 	b, err := os.ReadFile(filepath.Join(dir, newest))
 	if err != nil {
-		return nil
+		return nil, false
 	}
 	return ParsePlanTasks(string(b))
 }
