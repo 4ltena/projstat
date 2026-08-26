@@ -102,8 +102,14 @@ type Health struct {
 // below rather than stopping at the first match: the Level comes from the
 // first rule that matches, but every rule that matches — including ones
 // after that first — contributes a reason. The adopted verdict's reason
-// always comes first; the rest follow in rule order. OffTrack rules are
-// checked before AtRisk rules.
+// always comes first; the rest follow in rule order.
+//
+// All OffTrack rules are checked before all AtRisk rules. Within AtRisk, the
+// never-pushed rule is checked last: unlike every rule above it, "no
+// upstream" stays equally true no matter how recently the project was
+// touched, so as a "right now" signal it is the least urgent — a session
+// waiting on a human, or uncommitted work about to be lost, needs attention
+// this minute in a way a durability fact does not.
 func Derive(in Input, nowUnix int64) Health {
 	s := in.Signals
 
@@ -133,8 +139,6 @@ func Derive(in Input, nowUnix int64) Health {
 			fmt.Sprintf("%s has no upstream and has been idle %d days", s.Branch, idle/86400)},
 
 		// AtRisk: worth a look, not yet an emergency.
-		{AtRisk, !s.HasUpstream && s.CommitCount >= NeverPushedCommits,
-			fmt.Sprintf("%s has no upstream", s.Branch)},
 		{AtRisk, in.SessionStatus == session.Blocked,
 			"a session is waiting on a human"},
 		{AtRisk, s.Dirty && s.OnFeatureBranch && idle >= DirtyFeatureStaleSeconds,
@@ -143,6 +147,9 @@ func Derive(in Input, nowUnix int64) Health {
 			fmt.Sprintf("%s is %d days old", s.Doc.Source, (nowUnix-s.Doc.UpdatedUnix)/86400)},
 		{AtRisk, in.DocNotUpdated,
 			"work landed without updating the current-state document"},
+		// Never-pushed goes last among AtRisk rules — see the comment above.
+		{AtRisk, !s.HasUpstream && s.CommitCount >= NeverPushedCommits,
+			fmt.Sprintf("%s has no upstream", s.Branch)},
 	}
 
 	var level Level

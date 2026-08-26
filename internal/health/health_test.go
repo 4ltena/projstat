@@ -202,14 +202,10 @@ func TestDerive(t *testing.T) {
 // conditions hold at once, Derive must not report only the first match. A
 // realistic case: no upstream, on a stale dirty feature branch, with a
 // current-state document months old — three separate AtRisk-level rules,
-// all of which must contribute a reason.
-//
-// NOTE: at this point in Derive's rule order, "no upstream" is still the
-// first-checked AtRisk rule (unchanged from before this commit), so it is
-// also the adopted verdict here. The next commit reorders AtRisk rules so
-// that a session actionable right now (Blocked) or work about to be lost
-// (dirty feature) outranks this durability fact; this test's expected order
-// changes there to match.
+// all of which must contribute a reason. It also covers F3's reordering:
+// the dirty-feature rule is first in rule order so its reason must lead,
+// and the never-pushed rule trails because it is always checked last among
+// AtRisk rules (see the comment above Derive).
 func TestDeriveMultipleConditionsAllContributeReasons(t *testing.T) {
 	idle := daysOf(DirtyFeatureStaleSeconds) + 6 // past dirty-feature, short of never-pushed staleness
 	in := Input{Signals: model.Signals{
@@ -228,14 +224,35 @@ func TestDeriveMultipleConditionsAllContributeReasons(t *testing.T) {
 	if len(got.Reasons) != 3 {
 		t.Fatalf("want 3 reasons, got %d: %v", len(got.Reasons), got.Reasons)
 	}
-	if !strings.Contains(got.Reasons[0], "has no upstream") {
-		t.Errorf("Reasons[0] = %q, want the adopted never-pushed reason first", got.Reasons[0])
+	if !strings.Contains(got.Reasons[0], "uncommitted work on") {
+		t.Errorf("Reasons[0] = %q, want the adopted dirty-feature reason first", got.Reasons[0])
 	}
-	if !strings.Contains(got.Reasons[1], "uncommitted work on") {
-		t.Errorf("Reasons[1] = %q, want the dirty-feature reason second", got.Reasons[1])
+	if !strings.Contains(got.Reasons[1], "days old") {
+		t.Errorf("Reasons[1] = %q, want the doc-staleness reason second", got.Reasons[1])
 	}
-	if !strings.Contains(got.Reasons[2], "days old") {
-		t.Errorf("Reasons[2] = %q, want the doc-staleness reason last", got.Reasons[2])
+	if !strings.Contains(got.Reasons[2], "has no upstream") {
+		t.Errorf("Reasons[2] = %q, want the never-pushed reason last", got.Reasons[2])
+	}
+}
+
+// TestDeriveBlockedSessionOutranksNeverPushed covers F3: a session waiting on
+// a human is actionable this minute; "main has no upstream" is a durability
+// fact that holds regardless of the moment. Blocked must be checked — and so
+// reported first — before never-pushed.
+func TestDeriveBlockedSessionOutranksNeverPushed(t *testing.T) {
+	in := Input{
+		Signals: model.Signals{
+			IsGitRepo: true, Branch: "main", HasUpstream: false,
+			CommitCount: 40, LastActivityUnix: day(1),
+		},
+		SessionStatus: session.Blocked,
+	}
+	got := Derive(in, now)
+	if got.Level != AtRisk {
+		t.Fatalf("Level = %v, want AtRisk (reasons: %v)", got.Level, got.Reasons)
+	}
+	if len(got.Reasons) == 0 || !strings.Contains(got.Reasons[0], "waiting on a human") {
+		t.Fatalf("Reasons = %v, want the blocked reason first", got.Reasons)
 	}
 }
 
