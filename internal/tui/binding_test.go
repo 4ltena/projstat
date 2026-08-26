@@ -1,0 +1,146 @@
+package tui
+
+import "testing"
+
+func TestDisplayedKeepsOnlyOnScreenBindings(t *testing.T) {
+	set := BindingSet{
+		{Keys: []string{"o"}, Description: "open in cmux", DisplayOnScreen: true},
+		{Keys: []string{"z"}, Description: "undo"},
+		{Keys: []string{"?"}, Description: "keybindings", DisplayOnScreen: true},
+	}
+	got := set.Displayed()
+	if len(got) != 2 {
+		t.Fatalf("got %d, want 2: %+v", len(got), got)
+	}
+	if got[0].Keys[0] != "o" || got[1].Keys[0] != "?" {
+		t.Errorf("order changed: %+v", got)
+	}
+}
+
+func TestMatchKeyAcceptsAnyOfTheDeclaredKeys(t *testing.T) {
+	b := Binding{Keys: []string{"j", "Down"}}
+	for _, k := range []string{"j", "Down"} {
+		if !MatchKey(b, k) {
+			t.Errorf("MatchKey(%q) = false, want true", k)
+		}
+	}
+	if MatchKey(b, "k") {
+		t.Error("MatchKey(\"k\") = true, want false")
+	}
+}
+
+func TestBindingSetRejectsDuplicateKeysWithinOneScope(t *testing.T) {
+	set := BindingSet{
+		{Keys: []string{"o"}, Description: "open"},
+		{Keys: []string{"o"}, Description: "other"},
+	}
+	if err := set.Validate(); err == nil {
+		t.Error("two bindings on 'o' in one scope must be an error")
+	}
+}
+
+func TestBindingSetAcceptsDistinctKeys(t *testing.T) {
+	set := BindingSet{
+		{Keys: []string{"o"}, Description: "open"},
+		{Keys: []string{"O"}, Description: "new workspace"},
+	}
+	if err := set.Validate(); err != nil {
+		t.Errorf("Validate() = %v, want nil", err)
+	}
+}
+
+// TestDisplayedPreservesDeclarationOrder guards against an implementation
+// that happens to pass the two-item case above by accident (e.g. by sorting
+// keys) but reorders a longer set.
+func TestDisplayedPreservesDeclarationOrder(t *testing.T) {
+	set := BindingSet{
+		{Keys: []string{"5"}, Description: "fifth", DisplayOnScreen: true},
+		{Keys: []string{"1"}, Description: "first", DisplayOnScreen: true},
+		{Keys: []string{"z"}, Description: "hidden"},
+		{Keys: []string{"3"}, Description: "third", DisplayOnScreen: true},
+		{Keys: []string{"2"}, Description: "second", DisplayOnScreen: true},
+	}
+	got := set.Displayed()
+	want := []string{"5", "1", "3", "2"}
+	if len(got) != len(want) {
+		t.Fatalf("got %d bindings, want %d: %+v", len(got), len(want), got)
+	}
+	for i, w := range want {
+		if got[i].Keys[0] != w {
+			t.Errorf("Displayed()[%d].Keys[0] = %q, want %q (order changed)", i, got[i].Keys[0], w)
+		}
+	}
+}
+
+// TestDisplayedOnEmptySet guards the zero-value/no-bindings case: nothing to
+// range over should return an empty, non-nil-panicking slice.
+func TestDisplayedOnEmptySet(t *testing.T) {
+	var set BindingSet
+	got := set.Displayed()
+	if len(got) != 0 {
+		t.Errorf("got %d, want 0: %+v", len(got), got)
+	}
+}
+
+// TestBindingSetValidatesEmptySet guards Validate on a set with nothing in
+// it: no keys means nothing can collide, so it must report no error.
+func TestBindingSetValidatesEmptySet(t *testing.T) {
+	var set BindingSet
+	if err := set.Validate(); err != nil {
+		t.Errorf("Validate() on empty set = %v, want nil", err)
+	}
+}
+
+// TestBindingSetAcceptsMultiKeyBinding covers a single binding declaring
+// several keys (e.g. vim-style "j" and an arrow key both driving the same
+// handler) — Validate must not treat a binding's own keys as colliding with
+// each other, and MatchKey must recognize every one of them.
+func TestBindingSetAcceptsMultiKeyBinding(t *testing.T) {
+	set := BindingSet{
+		{Keys: []string{"j", "Down", "n"}, Description: "next"},
+	}
+	if err := set.Validate(); err != nil {
+		t.Errorf("Validate() = %v, want nil", err)
+	}
+	for _, k := range []string{"j", "Down", "n"} {
+		if !MatchKey(set[0], k) {
+			t.Errorf("MatchKey(%q) = false, want true", k)
+		}
+	}
+}
+
+// TestBindingSetRejectsPartialKeyOverlap covers two bindings that each
+// declare several keys but share only one of them — the collision must still
+// be caught even though most of the keys involved are distinct.
+// TestGlobalKeysCoversQuit guards the two keys that must end the program
+// from anywhere: q, and Ctrl-C (tcell's own EventKey.Name spelling for it —
+// tcell disables terminal signal generation under raw mode, so Ctrl+C
+// arrives as an ordinary key event rather than SIGINT and needs an explicit
+// binding to do anything at all). It must also validate as any other scope
+// does.
+func TestGlobalKeysCoversQuit(t *testing.T) {
+	if err := GlobalKeys.Validate(); err != nil {
+		t.Errorf("GlobalKeys.Validate() = %v, want nil", err)
+	}
+	for _, k := range []string{"q", "Ctrl-C"} {
+		found := false
+		for _, b := range GlobalKeys {
+			if MatchKey(b, k) {
+				found = true
+			}
+		}
+		if !found {
+			t.Errorf("GlobalKeys has no binding for %q", k)
+		}
+	}
+}
+
+func TestBindingSetRejectsPartialKeyOverlap(t *testing.T) {
+	set := BindingSet{
+		{Keys: []string{"j", "Down"}, Description: "next"},
+		{Keys: []string{"Down", "PgDn"}, Description: "page down"},
+	}
+	if err := set.Validate(); err == nil {
+		t.Error("two bindings sharing only 'Down' must be an error")
+	}
+}
