@@ -1,2 +1,3 @@
-! polaris permission 2h                 
-> sabera-music-search 41s               
+! polaris s1               permiss… 2h  
+> sabera-music-search               41s 
+! polaris odex             permiss… 2h  

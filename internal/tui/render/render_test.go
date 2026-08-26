@@ -102,15 +102,26 @@ func TestSessionListGolden(t *testing.T) {
 			Status: session.Blocked, BlockedOn: "permission", Since: now - 8000},
 		{SID: "s2", CWD: "/p/school/internships/jigjig/sabera-music-search",
 			Status: session.Running, Since: now - 41},
+		// A second session in the same project as s1, identical to it in
+		// every field but SID — this user runs Claude and Codex side by
+		// side, and Engine doesn't exist on session.Session (it does not
+		// exist anywhere on this branch), so SID is the only thing left
+		// that can tell them apart.
+		{SID: "s3-codex", CWD: "/p/codex/polaris",
+			Status: session.Blocked, BlockedOn: "permission", Since: now - 8000},
 	}
 	for _, w := range []int{24, 40} {
 		t.Run(fmt.Sprintf("w%d", w), func(t *testing.T) {
-			for i, line := range SessionList(sessions, now, w) {
+			lines := SessionList(sessions, now, w)
+			for i, line := range lines {
 				if Width(line) != w {
 					t.Errorf("line %d width = %d, want %d: %q", i, Width(line), w, line)
 				}
 			}
-			got := strings.Join(SessionList(sessions, now, w), "\n") + "\n"
+			if lines[0] == lines[2] {
+				t.Errorf("two sessions in the same project rendered identically: %q", lines[0])
+			}
+			got := strings.Join(lines, "\n") + "\n"
 			golden(t, fmt.Sprintf("sessionlist_w%d.txt", w), got)
 		})
 	}

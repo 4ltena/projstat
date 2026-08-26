@@ -55,27 +55,91 @@ func stageText(r state.Row) string {
 
 // SessionList renders one line per session, each exactly w columns wide.
 //
+// Columns are a fixed budget, the same discipline ProjectList uses: the mark
+// and the age never yield, because they're what makes the panel scannable at
+// a glance without reading anything. BlockedOn goes next — it's why a
+// session is stuck, which is the entire reason a panel this narrow earns its
+// space. The project name is what gives: it's rendered last and absorbs
+// whatever's left, truncating with a marker when it must. The real corpus
+// has leaves at 27 and 31+ columns against a 24-column side panel, so it
+// always must.
+//
 // A Session carries no project name of its own — resolving CWD back onto a
 // registered project's name is internal/config.ResolveProject's job, and
 // this package has no reason to depend on it — so the leaf of CWD stands in
 // for the project name, the same "keep what identifies it" rule TruncatePath
 // already applies to a full path.
 func SessionList(sessions []session.Session, now int64, w int) []string {
+	const (
+		markCol      = 1
+		ageCol       = 4 // "999d" and friends.
+		blockedOnCol = 8
+		gap          = 1
+	)
+	// mark, name, blockedOn, age — the order the caller-facing contract
+	// specifies. Name's column is whatever the protected fields don't take;
+	// below a width where that would leave less room than a truncated name
+	// is worth reading, blockedOn is dropped whole — the same "drop a whole
+	// column rather than shrink the identifying one" call ProjectList makes
+	// for its stage column.
+	nameCol := w - markCol - 3*gap - blockedOnCol - ageCol
+	dropBlockedOn := nameCol < 6
+	if dropBlockedOn {
+		nameCol = w - markCol - 2*gap - ageCol
+	}
+
+	// Two sessions in the same project render identically otherwise — this
+	// user runs Claude and Codex side by side, and Engine doesn't exist on
+	// session.Session (it does not exist anywhere on this branch). SID does,
+	// and is always unique, so it's the cheap disambiguator: only sessions
+	// that actually collide pay for it, and only with a few characters.
+	nameOf := make([]string, len(sessions))
+	counts := map[string]int{}
+	for i, s := range sessions {
+		nameOf[i] = path.Base(s.CWD)
+		counts[nameOf[i]]++
+	}
+
 	out := make([]string, 0, len(sessions))
-	for _, s := range sessions {
+	for i, s := range sessions {
+		name := nameOf[i]
+		nc := nameCol
+		if counts[name] > 1 {
+			// The disambiguating tag must survive truncation, so it's kept
+			// out of TruncatePath's reach and appended after: truncating
+			// name+tag as one string would let a long leaf push the tag off
+			// the end, which defeats the point at exactly the width this
+			// exists for.
+			tag := " " + shortSID(s.SID)
+			nc = nameCol - Width(tag)
+			if nc < 1 {
+				nc = 1
+			}
+			name = TruncatePath(name, nc) + tag
+		}
 		var b strings.Builder
 		b.WriteString(sessionMark(s.Status))
 		b.WriteString(" ")
-		b.WriteString(path.Base(s.CWD))
-		if s.BlockedOn != "" {
+		b.WriteString(Pad(name, nameCol))
+		if !dropBlockedOn {
 			b.WriteString(" ")
-			b.WriteString(s.BlockedOn)
+			b.WriteString(Pad(s.BlockedOn, blockedOnCol))
 		}
 		b.WriteString(" ")
-		b.WriteString(elapsedSince(now, s.Since))
+		b.WriteString(Pad(elapsedSince(now, s.Since), ageCol))
 		out = append(out, Pad(b.String(), w))
 	}
 	return out
+}
+
+// shortSID returns a few trailing characters of a session id — enough to
+// tell two sessions in the same project apart, not to identify one on its
+// own.
+func shortSID(sid string) string {
+	if len(sid) <= 4 {
+		return sid
+	}
+	return sid[len(sid)-4:]
 }
 
 // sessionMark is a single column standing in for a session's urgency, on the
