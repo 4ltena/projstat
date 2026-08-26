@@ -98,7 +98,12 @@ type Health struct {
 // keyed on staleness or dirtiness alone flags nearly everything, and a board
 // that flags everything gets ignored within days.
 //
-// The second stage runs only on what is in flight, top-down, first match wins.
+// The second stage runs only on what is in flight, and evaluates every rule
+// below rather than stopping at the first match: the Level comes from the
+// first rule that matches, but every rule that matches — including ones
+// after that first — contributes a reason. The adopted verdict's reason
+// always comes first; the rest follow in rule order. OffTrack rules are
+// checked before AtRisk rules.
 func Derive(in Input, nowUnix int64) Health {
 	s := in.Signals
 
@@ -112,37 +117,49 @@ func Derive(in Input, nowUnix int64) Health {
 
 	idle := nowUnix - s.LastActivityUnix
 
-	switch {
-	case in.SessionStatus == session.Failed:
-		return risky(OffTrack, "the last turn died on an API error")
+	rules := []struct {
+		level  Level
+		match  bool
+		reason string
+	}{
+		// OffTrack: something is actively going wrong.
+		{OffTrack, in.SessionStatus == session.Failed,
+			"the last turn died on an API error"},
+		{OffTrack, in.SubStage == classify.SubReview && idle >= ReviewStalledSeconds,
+			fmt.Sprintf("waiting on a merge decision for %d days", idle/86400)},
+		{OffTrack, s.HasUpstream && s.Ahead >= AheadOffTrack,
+			fmt.Sprintf("%d commits not pushed", s.Ahead)},
+		{OffTrack, !s.HasUpstream && s.CommitCount >= NeverPushedCommits && idle >= NeverPushedStaleSeconds,
+			fmt.Sprintf("%s has no upstream and has been idle %d days", s.Branch, idle/86400)},
 
-	case in.SubStage == classify.SubReview && idle >= ReviewStalledSeconds:
-		return risky(OffTrack, fmt.Sprintf("waiting on a merge decision for %d days", idle/86400))
+		// AtRisk: worth a look, not yet an emergency.
+		{AtRisk, !s.HasUpstream && s.CommitCount >= NeverPushedCommits,
+			fmt.Sprintf("%s has no upstream", s.Branch)},
+		{AtRisk, in.SessionStatus == session.Blocked,
+			"a session is waiting on a human"},
+		{AtRisk, s.Dirty && s.OnFeatureBranch && idle >= DirtyFeatureStaleSeconds,
+			fmt.Sprintf("uncommitted work on %s for %d days", s.Branch, idle/86400)},
+		{AtRisk, s.Doc.UpdatedUnix > 0 && nowUnix-s.Doc.UpdatedUnix >= DocStaleSeconds,
+			fmt.Sprintf("%s is %d days old", s.Doc.Source, (nowUnix-s.Doc.UpdatedUnix)/86400)},
+		{AtRisk, in.DocNotUpdated,
+			"work landed without updating the current-state document"},
+	}
 
-	case s.HasUpstream && s.Ahead >= AheadOffTrack:
-		return risky(OffTrack, fmt.Sprintf("%d commits not pushed", s.Ahead))
-
-	case !s.HasUpstream && s.CommitCount >= NeverPushedCommits && idle >= NeverPushedStaleSeconds:
-		return risky(OffTrack, fmt.Sprintf("%s has no upstream and has been idle %d days", s.Branch, idle/86400))
-
-	case !s.HasUpstream && s.CommitCount >= NeverPushedCommits:
-		return risky(AtRisk, fmt.Sprintf("%s has no upstream", s.Branch))
-
-	case in.SessionStatus == session.Blocked:
-		return risky(AtRisk, "a session is waiting on a human")
-
-	case s.Dirty && s.OnFeatureBranch && idle >= DirtyFeatureStaleSeconds:
-		return risky(AtRisk, fmt.Sprintf("uncommitted work on %s for %d days", s.Branch, idle/86400))
-
-	case s.Doc.UpdatedUnix > 0 && nowUnix-s.Doc.UpdatedUnix >= DocStaleSeconds:
-		return risky(AtRisk, fmt.Sprintf("%s is %d days old", s.Doc.Source, (nowUnix-s.Doc.UpdatedUnix)/86400))
-
-	case in.DocNotUpdated:
-		return risky(AtRisk, "work landed without updating the current-state document")
-
-	default:
+	var level Level
+	var reasons []string
+	for _, r := range rules {
+		if !r.match {
+			continue
+		}
+		if len(reasons) == 0 {
+			level = r.level
+		}
+		reasons = append(reasons, r.reason)
+	}
+	if len(reasons) == 0 {
 		return Health{Level: OnTrack}
 	}
+	return Health{Level: level, Reasons: reasons}
 }
 
 // inFlight reports whether anything about this project is still moving or
@@ -163,8 +180,4 @@ func inFlight(in Input, nowUnix int64) bool {
 	default:
 		return false
 	}
-}
-
-func risky(l Level, reason string) Health {
-	return Health{Level: l, Reasons: []string{reason}}
 }

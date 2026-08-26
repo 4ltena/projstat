@@ -1,6 +1,7 @@
 package health
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/4ltena/projstat/internal/classify"
@@ -22,6 +23,9 @@ func TestDerive(t *testing.T) {
 		name string
 		in   Input
 		want Level
+		// wantReason is a substring of the primary (first) reason. Empty for
+		// levels that never carry reasons (Unknown, Dormant, OnTrack).
+		wantReason string
 	}{
 		{
 			name: "no git and no doc is unknown",
@@ -53,7 +57,8 @@ func TestDerive(t *testing.T) {
 				Signals:       model.Signals{IsGitRepo: true, Branch: "main", LastActivityUnix: day(1)},
 				SessionStatus: session.Failed,
 			},
-			want: OffTrack,
+			want:       OffTrack,
+			wantReason: "died on an API error",
 		},
 		{
 			name: "review stage stalled for a month is off track",
@@ -66,7 +71,8 @@ func TestDerive(t *testing.T) {
 				},
 				SubStage: classify.SubReview,
 			},
-			want: OffTrack,
+			want:       OffTrack,
+			wantReason: "waiting on a merge decision",
 		},
 		{
 			name: "nineteen unpushed commits is off track",
@@ -74,7 +80,8 @@ func TestDerive(t *testing.T) {
 				IsGitRepo: true, Branch: "feat/artnet-lighting", OnFeatureBranch: true,
 				HasUpstream: true, Ahead: 19, LastActivityUnix: day(5),
 			}},
-			want: OffTrack,
+			want:       OffTrack,
+			wantReason: "commits not pushed",
 		},
 		{
 			name: "never pushed with real history but recent is at risk",
@@ -82,7 +89,8 @@ func TestDerive(t *testing.T) {
 				IsGitRepo: true, Branch: "main", HasUpstream: false,
 				CommitCount: 40, LastActivityUnix: day(5),
 			}},
-			want: AtRisk,
+			want:       AtRisk,
+			wantReason: "has no upstream",
 		},
 		{
 			name: "never pushed with real history and idle a month is off track",
@@ -97,7 +105,8 @@ func TestDerive(t *testing.T) {
 				// the finding, not just work in progress.
 				LastActivityUnix: day(daysOf(NeverPushedStaleSeconds) + 15),
 			}},
-			want: OffTrack,
+			want:       OffTrack,
+			wantReason: "no upstream and has been idle",
 		},
 		{
 			name: "a blocked session is at risk",
@@ -105,7 +114,8 @@ func TestDerive(t *testing.T) {
 				Signals:       model.Signals{IsGitRepo: true, Branch: "main", LastActivityUnix: day(1)},
 				SessionStatus: session.Blocked,
 			},
-			want: AtRisk,
+			want:       AtRisk,
+			wantReason: "waiting on a human",
 		},
 		{
 			name: "dirty feature branch untouched for two weeks is at risk",
@@ -115,7 +125,8 @@ func TestDerive(t *testing.T) {
 				// DirtyFeatureStaleSeconds + 6 days: past the threshold.
 				LastActivityUnix: day(daysOf(DirtyFeatureStaleSeconds) + 6),
 			}},
-			want: AtRisk,
+			want:       AtRisk,
+			wantReason: "uncommitted work on",
 		},
 		{
 			name: "a stale current doc is at risk",
@@ -128,7 +139,8 @@ func TestDerive(t *testing.T) {
 					UpdatedUnix: day(daysOf(DocStaleSeconds) + 9),
 				},
 			}},
-			want: AtRisk,
+			want:       AtRisk,
+			wantReason: "days old",
 		},
 		{
 			name: "the hook says the doc was not updated after work",
@@ -139,7 +151,8 @@ func TestDerive(t *testing.T) {
 				},
 				DocNotUpdated: true,
 			},
-			want: AtRisk,
+			want:       AtRisk,
+			wantReason: "without updating the current-state document",
 		},
 		{
 			name: "recent work with a fresh doc is on track",
@@ -161,7 +174,8 @@ func TestDerive(t *testing.T) {
 				TasksTotal:       9, TasksComplete: 4,
 				Doc: model.DocInfo{Source: "docs/superpowers/CURRENT.md", UpdatedUnix: day(daysOf(InFlightSeconds) * 3)},
 			}},
-			want: AtRisk,
+			want:       AtRisk,
+			wantReason: "days old",
 		},
 	}
 
@@ -171,7 +185,57 @@ func TestDerive(t *testing.T) {
 			if got.Level != c.want {
 				t.Errorf("Level = %v, want %v (reasons: %v)", got.Level, c.want, got.Reasons)
 			}
+			if c.wantReason == "" {
+				if len(got.Reasons) != 0 {
+					t.Errorf("want no reasons, got %v", got.Reasons)
+				}
+				return
+			}
+			if len(got.Reasons) == 0 || !strings.Contains(got.Reasons[0], c.wantReason) {
+				t.Errorf("Reasons[0] = %v, want it to contain %q", got.Reasons, c.wantReason)
+			}
 		})
+	}
+}
+
+// TestDeriveMultipleConditionsAllContributeReasons covers F2: when several
+// conditions hold at once, Derive must not report only the first match. A
+// realistic case: no upstream, on a stale dirty feature branch, with a
+// current-state document months old — three separate AtRisk-level rules,
+// all of which must contribute a reason.
+//
+// NOTE: at this point in Derive's rule order, "no upstream" is still the
+// first-checked AtRisk rule (unchanged from before this commit), so it is
+// also the adopted verdict here. The next commit reorders AtRisk rules so
+// that a session actionable right now (Blocked) or work about to be lost
+// (dirty feature) outranks this durability fact; this test's expected order
+// changes there to match.
+func TestDeriveMultipleConditionsAllContributeReasons(t *testing.T) {
+	idle := daysOf(DirtyFeatureStaleSeconds) + 6 // past dirty-feature, short of never-pushed staleness
+	in := Input{Signals: model.Signals{
+		IsGitRepo: true, Branch: "feat/x", OnFeatureBranch: true,
+		Dirty: true, HasUpstream: false, CommitCount: 40,
+		LastActivityUnix: day(idle),
+		Doc: model.DocInfo{
+			Source:      "docs/superpowers/CURRENT.md",
+			UpdatedUnix: day(daysOf(DocStaleSeconds) + 90), // "months old"
+		},
+	}}
+	got := Derive(in, now)
+	if got.Level != AtRisk {
+		t.Fatalf("Level = %v, want AtRisk (reasons: %v)", got.Level, got.Reasons)
+	}
+	if len(got.Reasons) != 3 {
+		t.Fatalf("want 3 reasons, got %d: %v", len(got.Reasons), got.Reasons)
+	}
+	if !strings.Contains(got.Reasons[0], "has no upstream") {
+		t.Errorf("Reasons[0] = %q, want the adopted never-pushed reason first", got.Reasons[0])
+	}
+	if !strings.Contains(got.Reasons[1], "uncommitted work on") {
+		t.Errorf("Reasons[1] = %q, want the dirty-feature reason second", got.Reasons[1])
+	}
+	if !strings.Contains(got.Reasons[2], "days old") {
+		t.Errorf("Reasons[2] = %q, want the doc-staleness reason last", got.Reasons[2])
 	}
 }
 
