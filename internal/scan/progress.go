@@ -2,16 +2,25 @@ package scan
 
 import (
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
+
+	"github.com/4ltena/projstat/internal/model"
 )
+
+// MaxTaskRows bounds how many individual rows a ledger contributes to the
+// board. Counts stay exact past the cap; only the rows are dropped.
+const MaxTaskRows = 200
 
 // ProgressInfo summarizes a .superpowers/sdd/progress.md ledger.
 type ProgressInfo struct {
-	Total        int
-	Complete     int
-	AllComplete  bool
-	ReadyToMerge bool
+	Total          int
+	Complete       int
+	AllComplete    bool
+	ReadyToMerge   bool
+	Tasks          []model.Task
+	TasksTruncated bool
 }
 
 var (
@@ -23,11 +32,16 @@ var (
 	mergeRe           = regexp.MustCompile(`(?i)ready to merge\s*=?\s*yes`)
 )
 
-// ParseProgress extracts task counts and flags from progress.md text.
+type taskEntry struct {
+	title string
+	state string
+}
+
+// ParseProgress extracts task counts, rows and flags from progress.md text.
 // When a task number appears multiple times, the last occurrence wins.
 func ParseProgress(text string) ProgressInfo {
 	var info ProgressInfo
-	states := map[int]string{} // task number -> latest state
+	entries := map[int]taskEntry{} // task number -> latest entry
 	for _, line := range strings.Split(text, "\n") {
 		line = strings.TrimSpace(line)
 		m := taskLineRe.FindStringSubmatchIndex(line)
@@ -42,20 +56,37 @@ func ParseProgress(text string) ProgressInfo {
 		}
 		afterColon := strings.TrimSpace(rest[colon+1:])
 		if state := taskStateRe.FindStringSubmatch(afterColon); state != nil {
-			states[n] = strings.ToLower(state[1])
+			entries[n] = taskEntry{state: strings.ToLower(state[1])}
 			continue
 		}
 		matches := taskSuffixStateRe.FindAllStringSubmatch(afterColon, -1)
 		if len(matches) > 0 {
-			states[n] = strings.ToLower(matches[len(matches)-1][1])
+			last := matches[len(matches)-1]
+			entries[n] = taskEntry{
+				title: trimStateSuffix(afterColon, last[0]),
+				state: strings.ToLower(last[1]),
+			}
 		}
 	}
-	info.Total = len(states)
-	for _, st := range states {
-		if st == "complete" {
+
+	info.Total = len(entries)
+	numbers := make([]int, 0, len(entries))
+	for n, e := range entries {
+		if e.state == "complete" {
 			info.Complete++
 		}
+		numbers = append(numbers, n)
 	}
+	sort.Ints(numbers)
+	if len(numbers) > MaxTaskRows {
+		numbers = numbers[:MaxTaskRows]
+		info.TasksTruncated = true
+	}
+	for _, n := range numbers {
+		e := entries[n]
+		info.Tasks = append(info.Tasks, model.Task{Number: n, Title: e.title, State: e.state})
+	}
+
 	if strings.Contains(strings.ToUpper(text), "ALL TASKS COMPLETE") {
 		info.AllComplete = true
 	}
@@ -63,4 +94,13 @@ func ParseProgress(text string) ProgressInfo {
 		info.ReadyToMerge = true
 	}
 	return info
+}
+
+// trimStateSuffix removes the trailing "— complete" style marker so what is
+// left is the title the ledger actually wrote.
+func trimStateSuffix(afterColon, matched string) string {
+	if i := strings.LastIndex(afterColon, matched); i >= 0 {
+		return strings.TrimSpace(afterColon[:i])
+	}
+	return strings.TrimSpace(afterColon)
 }
