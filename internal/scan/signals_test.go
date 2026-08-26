@@ -90,6 +90,26 @@ func TestCollect_SpecsPlansProgress(t *testing.T) {
 	}
 }
 
+func TestCollectCarriesUpstreamDivergence(t *testing.T) {
+	dir := t.TempDir()
+	runGit(t, dir, "init")
+	runGit(t, dir, "config", "user.email", "t@example.com")
+	runGit(t, dir, "config", "user.name", "t")
+	if err := os.WriteFile(filepath.Join(dir, "main.go"), []byte("package main\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runGit(t, dir, "add", "main.go")
+	runGit(t, dir, "commit", "-m", "first")
+
+	s := Collect(dir)
+	if s.HasUpstream {
+		t.Error("HasUpstream should be false for a repo with no remote")
+	}
+	if s.Ahead != 0 || s.Behind != 0 {
+		t.Errorf("Ahead=%d Behind=%d, want 0 0", s.Ahead, s.Behind)
+	}
+}
+
 func TestCollect_DoneKeywordRequiresAnExplicitMarker(t *testing.T) {
 	tests := []struct {
 		name   string

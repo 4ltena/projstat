@@ -53,6 +53,7 @@ func Collect(absDir string) model.Signals {
 	s.LastCommitUnix = g.LastCommitUnix
 	s.Branch = g.Branch
 	s.Dirty = g.Dirty
+	s.Ahead, s.Behind, s.HasUpstream = g.Ahead, g.Behind, g.HasUpstream
 	s.OnFeatureBranch = g.Branch != "" && g.Branch != "main" && g.Branch != "master"
 
 	for _, m := range langMarkers {

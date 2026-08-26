@@ -27,6 +27,9 @@ type Signals struct {
 	Branch           string `json:"branch"`
 	OnFeatureBranch  bool   `json:"onFeatureBranch"`
 	Dirty            bool   `json:"dirty"`
+	Ahead            int    `json:"ahead"`
+	Behind           int    `json:"behind"`
+	HasUpstream      bool   `json:"hasUpstream"`
 	HasCode          bool   `json:"hasCode"`
 	Lang             string `json:"lang"`
 	HasReadme        bool   `json:"hasReadme"`
