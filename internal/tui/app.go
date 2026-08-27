@@ -291,13 +291,12 @@ func newDashboard(snap state.Snapshot) *dashboard {
 	d.statusView.SetWrap(false)
 
 	d.log = NewLog(logCapacity)
-	// The one "a snapshot was built" event that honestly exists yet: Run
-	// loads the board once and has no live refresh loop of its own to log
-	// from repeatedly (see loadSnapshot's own doc comment — a later task's
-	// Feed replaces it with one that does). search and filter being applied
-	// (see startSearch/startFilter below) are the other two real sources at
-	// this stage; nothing else in this package yet does anything a cmux
-	// call, a session transition, or an annotation edit could honestly log.
+	// The very first "a snapshot was built" line: every subsequent one comes
+	// from applyFeedSnapshot, once d.feed's own tick starts producing (see
+	// its own doc comment) — newDashboard itself has no feed yet (only Run
+	// wires one; see d.feed's own doc comment), so this one line is the only
+	// scan event a dashboard built directly via newDashboard, as every test
+	// in this package does, will ever see.
 	d.log.Add("scan", fmt.Sprintf("loaded %d project(s), %d session(s)", len(snap.Rows), len(snap.Sessions)))
 	d.logView = newPanelView()
 
