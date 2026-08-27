@@ -246,6 +246,28 @@ func TestCmuxKeysAreAbsentWithoutCmux(t *testing.T) {
 	}
 }
 
+// TestCmuxKeysAreAbsentWithNoCmuxFlag is TestCmuxKeysAreAbsentWithoutCmux's
+// sibling for the other half of chromeKeys()' guard: -no-cmux (tui_cmd.go's
+// Options.NoCmux, threaded into d.noCmux by Run) must suppress o/O/r even
+// when cmux genuinely is on PATH, not just when it happens to be absent —
+// this is Fix 3 of the final-review fix wave's own brief: the flag was
+// parsed, documented ("do not offer the cmux integration even when cmux is
+// on PATH"), and stored, but chromeKeys()'s guard checked only
+// cmuxlink.Available(), so the flag did nothing and the CLI's own -help
+// output was false.
+func TestCmuxKeysAreAbsentWithNoCmuxFlag(t *testing.T) {
+	requireCmuxAvailable(t)
+	d := newDashboard(state.Snapshot{})
+	d.noCmux = true
+	for _, b := range d.chromeKeys() {
+		for _, k := range b.Keys {
+			if k == "o" || k == "O" || k == "r" {
+				t.Errorf("key %q is registered even though d.noCmux is true (cmux is on PATH)", k)
+			}
+		}
+	}
+}
+
 func containsArg(args []string, want string) bool {
 	for _, a := range args {
 		if a == want || strings.Contains(a, want) {

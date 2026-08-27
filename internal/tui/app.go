@@ -85,6 +85,7 @@ func Run(opts Options) error {
 	d.annots = store
 	d.undo = NewUndoStack(undoStackLimit)
 	d.projectsRoot = opts.Root
+	d.noCmux = opts.NoCmux
 	d.feed = feed
 
 	app := tview.NewApplication()
@@ -117,6 +118,15 @@ type dashboard struct {
 	tasks     *Tasks
 	main      *Main
 	layout    *Layout
+
+	// noCmux is opts.NoCmux, threaded through the same way d.projectsRoot
+	// is (see Run's own wiring) — chromeKeys() checks it alongside
+	// cmuxlink.Available() so -no-cmux actually suppresses o/O/r instead of
+	// merely being parsed, documented, and stored without effect. Left
+	// false by every test that builds a dashboard via newDashboard
+	// directly, without going through Run — the same "only Run wires it"
+	// convention d.projectsRoot's own doc comment already establishes.
+	noCmux bool
 
 	// annots is the on-disk annotation store: priority, pin, snooze, note —
 	// the operator's own judgement layered over what the scan derived (see
@@ -511,11 +521,13 @@ func (d *dashboard) chromeKeys() BindingSet {
 	)
 	// o, O, and r hand off to cmux — see cmuxlink's own doc comment: this
 	// package owns no process of its own, cmux does. Registered only when
-	// cmux is actually on PATH (cmuxlink.Available), not disabled-with-an-
-	// error: the bottom bar and the ? screen both generate from exactly
-	// this BindingSet, so a key that cannot work must never be advertised
-	// in the first place (see this task's own brief).
-	if cmuxlink.Available() {
+	// cmux is actually on PATH (cmuxlink.Available) and -no-cmux was not
+	// given (d.noCmux), not disabled-with-an-error: the bottom bar and the
+	// ? screen both generate from exactly this BindingSet, so a key that
+	// cannot work — or that the operator explicitly asked to suppress —
+	// must never be advertised in the first place (see this task's own
+	// brief).
+	if !d.noCmux && cmuxlink.Available() {
 		bs = append(bs,
 			Binding{Keys: []string{"o"}, Description: "open in cmux", Handler: d.openInCmux},
 			Binding{Keys: []string{"O"}, Description: "new workspace", Handler: d.newCmuxWorkspace},
