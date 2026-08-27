@@ -73,11 +73,26 @@ func healthColor(l health.Level) string {
 	}
 }
 
+// sessionMarkColor maps session.Status to the semantic color for its
+// glyph. Blocked and Failed deliberately do NOT share a color, even though
+// sessionMark (internal/tui/render/render.go) gives both the same "!"
+// glyph: internal/health.Derive treats them as different severities — a
+// Failed session is one of its OffTrack rules ("the last turn died on an
+// API error"), a Blocked one is only ever AtRisk ("a session is waiting on
+// a human") — and a project whose only finding is a blocked session shows
+// AtRisk (yellow) in the Attention/Projects panels. Coloring Blocked red
+// here would show the same project as more urgent in Sessions than
+// Attention/Projects say it is for the exact same underlying fact — found
+// live (products/ryosei: Sessions showed a red "!" for its blocked
+// session, Attention/Projects showed a yellow "~" for the same project,
+// both correctly reflecting the same session.Blocked signal through two
+// different rules that don't agree on its color). Failed keeps red because
+// health.Derive's own OffTrack rule for it does.
 func sessionMarkColor(s session.Status) string {
 	switch s {
-	case session.Blocked, session.Failed:
+	case session.Failed:
 		return "red"
-	case session.Waiting:
+	case session.Blocked, session.Waiting:
 		return "yellow"
 	case session.Running:
 		return "green"
