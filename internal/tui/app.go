@@ -214,8 +214,14 @@ type dashboard struct {
 	// flash is the footer's own transient status line — the one place a
 	// cmux error surfaces (see openInCmux/newCmuxWorkspace/resumeInCmux):
 	// never a modal, per this task's own brief, since a failed cmux call is
-	// not important enough to block on, only to know about. Empty once the
-	// most recent cmux call succeeded.
+	// not important enough to block on, only to know about. Cleared by the
+	// next cmux success, same as before, but now also by handleKey's own
+	// very first line on every subsequent keypress — a stale error no
+	// longer survives past the next real interaction just because cmux
+	// never got called again, which is what let it silently defeat Tasks
+	// 13/16's own two-tier drop guarantee for ? (footerLine's priority
+	// order: prompt -> search status -> flash -> StatusBar) for the rest
+	// of a session after a single failure.
 	flash string
 
 	// projectsRoot is opts.Root, threaded through the same way d.feed is
@@ -417,6 +423,14 @@ func (d *dashboard) wire(app *tview.Application) {
 // triggers a draw before the next event is read). Returning ev unchanged
 // leaves it for tview's own default handling.
 func (d *dashboard) handleKey(ev *tcell.EventKey) *tcell.EventKey {
+	// Clears any *stale* flash left over from a previous keypress before
+	// this keypress's own handling runs — see d.flash's own doc comment.
+	// If this keypress's own Handler triggers a new cmux failure via
+	// runCmuxLogged, that call happens later in this same invocation and
+	// sets d.flash again afterward, so a fresh failure still displays for
+	// this frame and clears itself on the *next* keypress — "cleared on
+	// next interaction," not "cleared only by the next cmux success."
+	d.flash = ""
 	name := KeyName(ev)
 
 	focused := d.layout.Focused()

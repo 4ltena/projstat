@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"fmt"
 	"os/exec"
 	"path/filepath"
 	"strings"
@@ -265,6 +266,65 @@ func TestCmuxKeysAreAbsentWithNoCmuxFlag(t *testing.T) {
 				t.Errorf("key %q is registered even though d.noCmux is true (cmux is on PATH)", k)
 			}
 		}
+	}
+}
+
+// TestHandleKeyClearsAStaleFlash is Fix 6 of the final-review fix wave's own
+// brief: d.flash (the footer's own cmux-error message) previously cleared
+// only on the next cmux *success* — a single failure left it frozen in the
+// footer for the rest of the session, or until cmux happened to succeed
+// again, silently defeating footerLine's own priority order (prompt ->
+// search status -> flash -> StatusBar), which otherwise guarantees ? never
+// drops off the bar. This proves the chosen fix directly: any real keypress
+// clears a stale flash, deterministically, with no wall clock involved.
+func TestHandleKeyClearsAStaleFlash(t *testing.T) {
+	d := newDashboard(state.Snapshot{})
+	d.flash = "cmux: boom"
+
+	d.handleKey(tcell.NewEventKey(tcell.KeyRune, 'j', tcell.ModNone))
+
+	if d.flash != "" {
+		t.Errorf("d.flash after an ordinary keypress = %q, want cleared", d.flash)
+	}
+}
+
+// TestCmuxFailureFlashShowsForItsOwnFrameThenClearsOnTheNextKeypress covers
+// both halves this fix must get right together: a cmux failure triggered by
+// this same keypress must still land in d.flash and the drawn footer for
+// this frame (handleKey's own new clear-at-top-of-function must not erase a
+// failure its own Handler sets moments later in the same invocation), and a
+// completely unrelated keypress afterward must clear it.
+func TestCmuxFailureFlashShowsForItsOwnFrameThenClearsOnTheNextKeypress(t *testing.T) {
+	requireCmuxAvailable(t)
+	dir := t.TempDir()
+	d := newDashboard(cmuxTestSnapshot(dir, false))
+	d.runCmux = func([]string) error { return fmt.Errorf("boom") }
+	screen := tcell.NewSimulationScreen("UTF-8")
+	app := tview.NewApplication()
+	app.SetScreen(screen)
+	screen.SetSize(80, 30)
+	d.wire(app)
+	app.ForceDraw()
+	if d.attention.Selected() != dir {
+		t.Fatalf("fixture did not land on Attention: Selected() = %q, want %q", d.attention.Selected(), dir)
+	}
+
+	press(app, d, 'o') // open in cmux — never confirms, runs runCmuxLogged directly
+
+	if d.flash == "" || !strings.Contains(d.flash, "boom") {
+		t.Fatalf("d.flash after a failing cmux call = %q, want it to mention the error", d.flash)
+	}
+	if got := d.footerText(80); !strings.Contains(got, "boom") {
+		t.Errorf("footerText() for the frame the failure happened in = %q, want it to show the flash", got)
+	}
+
+	press(app, d, 'j') // an unrelated, harmless keypress
+
+	if d.flash != "" {
+		t.Errorf("d.flash after the next keypress = %q, want cleared", d.flash)
+	}
+	if got := d.footerText(80); strings.Contains(got, "boom") {
+		t.Errorf("footerText() after the next keypress = %q, want the stale flash gone", got)
 	}
 }
 
