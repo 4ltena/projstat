@@ -100,6 +100,32 @@ func field(b Binding) string {
 	return b.Keys[0] + ":" + b.Description
 }
 
+// withRightTag overlays a short status tag — Feed.Source(), "local" or
+// "server" — onto the right end of an already width-w footer line, in
+// whatever trailing padding that line has to spare.
+//
+// It never grows the line past w and never steals a column real content is
+// using: content is measured after trimming trailing spaces (the padding
+// every branch of footerLine already fills with — Pad always pads with
+// plain ASCII spaces, never anything wider), and if the tag plus its one
+// leading space does not fit in what remains, the line comes back
+// unchanged rather than truncating or corrupting something that already
+// earned its place there. A terminal too narrow for the tag simply does not
+// show one — the same graceful degradation StatusBar's own field-dropping
+// already practices for everything else on this row.
+func withRightTag(line, tag string, w int) string {
+	if tag == "" || w <= 0 {
+		return line
+	}
+	content := strings.TrimRight(line, " ")
+	avail := w - render.Width(content)
+	field := " " + tag
+	if render.Width(field) > avail {
+		return line
+	}
+	return content + strings.Repeat(" ", avail-render.Width(field)) + field
+}
+
 // bareKey is a binding's first key alone, with no description — the last
 // fallback for the escape hatch when even its full field doesn't fit.
 func bareKey(b Binding) string {

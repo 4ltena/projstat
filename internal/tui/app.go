@@ -17,13 +17,10 @@ import (
 	"github.com/rivo/tview"
 
 	"github.com/4ltena/projstat/internal/annot"
-	"github.com/4ltena/projstat/internal/board"
 	"github.com/4ltena/projstat/internal/cmuxlink"
 	"github.com/4ltena/projstat/internal/config"
-	"github.com/4ltena/projstat/internal/eventstore"
 	"github.com/4ltena/projstat/internal/model"
 	"github.com/4ltena/projstat/internal/paths"
-	"github.com/4ltena/projstat/internal/session"
 	"github.com/4ltena/projstat/internal/tui/render"
 	"github.com/4ltena/projstat/internal/tui/state"
 )
@@ -41,10 +38,15 @@ type Options struct {
 // covers annotation edits, and only those).
 const undoStackLimit = 100
 
+// initialSnapshotTimeout bounds how long Run will wait for a feed's very
+// first snapshot before giving up. Both Feed implementations publish one
+// synchronously before their constructor returns (NewLocalFeed primes its
+// cache; NewSSEFeed waits out its own, shorter sseFirstEventTimeout) — this
+// is a last-resort backstop, not the normal path.
+const initialSnapshotTimeout = 5 * time.Second
+
 // Run starts the UI and returns when the user quits.
 func Run(opts Options) error {
-	now := time.Now().Unix()
-
 	home, err := paths.StateHome()
 	if err != nil {
 		return fmt.Errorf("state home: %w", err)
@@ -58,76 +60,47 @@ func Run(opts Options) error {
 		return fmt.Errorf("annotations: %w", err)
 	}
 
-	snap, err := loadSnapshot(opts.Root, store.All(), now)
+	cfg, _, err := config.Inspect(filepath.Join(opts.Root, "projects.toml"), opts.Root)
 	if err != nil {
-		return err
+		return fmt.Errorf("config: %w", err)
+	}
+
+	// ChooseFeed subscribes to a running server if one answers, or scans
+	// locally itself if none does — see feed.go's own doc comment on why
+	// both exist and neither is required.
+	feed, err := ChooseFeed(opts.Root, cfg, store)
+	if err != nil {
+		return fmt.Errorf("feed: %w", err)
+	}
+	defer feed.Close()
+
+	var snap state.Snapshot
+	select {
+	case snap = <-feed.Snapshots():
+	case <-time.After(initialSnapshotTimeout):
+		return fmt.Errorf("feed: no initial snapshot within %s", initialSnapshotTimeout)
 	}
 
 	d := newDashboard(snap)
 	d.annots = store
 	d.undo = NewUndoStack(undoStackLimit)
 	d.projectsRoot = opts.Root
-	// reload is the palette-only action wired here rather than in
-	// newDashboard: it needs opts.Root, which only Run has, the same reason
-	// d.annots and d.undo are assigned here rather than built inside
-	// newDashboard itself. See reloadBoard's own doc comment for why this
-	// exists and why it is deliberately never bound to a key.
-	d.reload = func() (state.Snapshot, error) {
-		return loadSnapshot(opts.Root, d.annots.All(), time.Now().Unix())
-	}
+	d.feed = feed
 
 	app := tview.NewApplication()
 	d.wire(app)
-	return app.Run()
-}
 
-// loadSnapshot reads the board once: config.Inspect, board.Build, and
-// sessions resolved the same way `projstat health` resolves them (see
-// health_cmd.go's sessionsByProject, which this mirrors — that function
-// lives in package main and cannot be imported from here). annots is the
-// operator's own layer on top — see internal/annot's own doc comment — read
-// once from the store by Run and threaded straight through to state.Build.
-//
-// This is a provisional one-shot load. It has no refresh loop and does not
-// follow the server's SSE stream; a later task ("data supply and server
-// combined use" in the plan) replaces it with a Feed that keeps the
-// snapshot current and this function's body should move there rather than
-// grow a second implementation beside it. Until then, an annotation edit
-// updates the live Snapshot directly (see setRowAnnotation) rather than
-// re-running this whole load.
-func loadSnapshot(root string, annots map[string]model.Annotation, now int64) (state.Snapshot, error) {
-	cfg, _, err := config.Inspect(filepath.Join(root, "projects.toml"), root)
-	if err != nil {
-		return state.Snapshot{}, fmt.Errorf("config: %w", err)
-	}
-	projects := board.Build(cfg, root, now)
-	sessions := sessionsByProject(root, cfg.Projects, now)
-	return state.Build(projects, sessions, nil, annots, now), nil
-}
+	// pumpFeed runs off the UI goroutine — the board's first background
+	// writer (see this task's own report) — and only ever touches d via
+	// app.QueueUpdateDraw, never directly; see pumpFeed's own doc comment
+	// for why stop exists and is closed only after app.Run() has already
+	// returned.
+	stop := make(chan struct{})
+	go d.pumpFeed(app, feed, stop)
 
-// sessionsByProject reads the event log, derives every live session, and
-// groups them by the project each resolves to via config.ResolveProject.
-// Every failure here — no state home yet, no event log yet — yields an
-// empty result rather than an error, so the board still starts.
-func sessionsByProject(root string, projects []config.Project, now int64) map[string][]session.Session {
-	byPath := map[string][]session.Session{}
-
-	home, err := paths.StateHome()
-	if err != nil {
-		return byPath
-	}
-	evs, _, err := eventstore.ReadAll(paths.EventsDir(home))
-	if err != nil {
-		return byPath
-	}
-	for _, s := range session.Derive(evs, now) {
-		pc, ok := config.ResolveProject(s.CWD, root, projects)
-		if !ok {
-			continue
-		}
-		byPath[pc.Path] = append(byPath[pc.Path], s)
-	}
-	return byPath
+	err = app.Run()
+	close(stop)
+	return err
 }
 
 // dashboard is the whole board: the four side panels, the reflecting main
@@ -199,11 +172,12 @@ type dashboard struct {
 	paletteView *tview.TextView
 	paletteRow  *tview.Flex
 	paletteCol  *tview.Flex
-	// reload re-runs loadSnapshot and is nil until Run assigns it (the same
+	// feed supplies live snapshots and is nil until Run assigns it (the same
 	// nil-guard convention d.annots and d.undo already use for every
 	// dashboard built directly via newDashboard, as every test in this
-	// package does) — see reloadBoard's own doc comment.
-	reload func() (state.Snapshot, error)
+	// package does unless it sets d.feed itself) — see feed.go's own doc
+	// comment on Feed, reloadBoard, and pumpFeed/applyFeedSnapshot below.
+	feed Feed
 
 	// log is the small panel under the main one, toggled with @ — see
 	// logpanel.go's own doc comment on why it exists instead of streaming
@@ -223,7 +197,7 @@ type dashboard struct {
 	// runCmux executes one built cmux argv. Defaults to cmuxlink.Run in
 	// newDashboard; every test that needs to observe what o/O/r built,
 	// without ever starting a real cmux process, replaces this instead —
-	// the same seam d.reload already is for loadSnapshot (see this
+	// the same seam d.feed already is for live snapshots (see this
 	// struct's own doc comment on that field).
 	runCmux func([]string) error
 
@@ -234,7 +208,7 @@ type dashboard struct {
 	// most recent cmux call succeeded.
 	flash string
 
-	// projectsRoot is opts.Root, threaded through the same way d.reload is
+	// projectsRoot is opts.Root, threaded through the same way d.feed is
 	// (see Run's own wiring) — state.Row.Path is relative to it, not to
 	// this process's own working directory (see internal/board/build.go:
 	// model.Project.Path is pc.Path straight from projects.toml, joined
@@ -243,7 +217,7 @@ type dashboard struct {
 	// for cmux; every test that builds a dashboard via newDashboard
 	// directly, without going through Run, leaves this "" and is expected
 	// to hand resolveProjectPath an already-absolute row.Path instead — the
-	// same nil-guard convention d.annots/d.undo/d.reload already establish
+	// same nil-guard convention d.annots/d.undo/d.feed already establish
 	// for exactly this "only Run wires it" reason.
 	projectsRoot string
 }
@@ -623,32 +597,30 @@ func (d *dashboard) extraKeys() BindingSet {
 	}
 }
 
-// reloadBoard re-runs loadSnapshot and replaces the live snapshot in
-// place — the one real, useful action this board has that genuinely has no
-// key: loadSnapshot's own doc comment already flags that Run's snapshot is
-// a provisional one-shot load with no refresh loop yet, so nothing else in
-// this package can currently pick up a change on disk without restarting
-// the whole board. It is not worth a dedicated key (a full rescan is not
-// needed often enough to spend bottom-bar or ? space on) but it is also not
-// worth being unreachable — which is exactly the case the command palette
-// exists to cover, and the case this task's own verification asks to be
-// checked against the real board.
+// reloadBoard asks the live feed to recompute right now rather than waiting
+// for its own next tick — the one real, useful action this board has that
+// genuinely has no key. d.feed already keeps the board current on its own
+// (see feed.go's own doc comment on Feed and pumpFeed below), so a dedicated
+// key is not worth it (a forced rescan is not needed often enough to spend
+// bottom-bar or ? space on), but it is also not worth being unreachable —
+// which is exactly the case the command palette exists to cover.
+//
+// Fire-and-forget by construction: Feed.Refresh has no synchronous return
+// (see its own doc comment — the source of truth is now push-based, through
+// Snapshots(), not pull), so this can only ask and log that it asked; the
+// actual update, if anything changed, arrives through the same
+// applyFeedSnapshot path every other tick does.
 //
 // Nil-guarded the same way every annots/undo-touching Handler in this file
-// already is: d.reload is only assigned by Run (see its own wiring), so a
+// already is: d.feed is only assigned by Run (see its own wiring), so a
 // dashboard built directly via newDashboard, as every test in this package
-// does unless it sets d.reload itself, leaves this a safe no-op.
+// does unless it sets d.feed itself, leaves this a safe no-op.
 func (d *dashboard) reloadBoard() error {
-	if d.reload == nil {
+	if d.feed == nil {
 		return nil
 	}
-	snap, err := d.reload()
-	if err != nil {
-		d.log.Add("scan", fmt.Sprintf("reload failed: %v", err))
-		return err
-	}
-	d.snap = snap
-	d.log.Add("scan", fmt.Sprintf("reloaded %d project(s), %d session(s)", len(snap.Rows), len(snap.Sessions)))
+	d.feed.Refresh()
+	d.log.Add("scan", fmt.Sprintf("reload requested (%s)", d.feed.Source()))
 	return nil
 }
 
@@ -775,12 +747,145 @@ func (d *dashboard) reselectAfterEdit(path string) {
 	}
 }
 
+// capturePositions reads every rowLister panel's currently selected project
+// path — not just whichever one is focused — before d.snap is about to be
+// replaced wholesale. applySnapshot is the only caller.
+func (d *dashboard) capturePositions() map[string]string {
+	positions := make(map[string]string)
+	for _, ctx := range d.layout.Sides() {
+		if rl, ok := ctx.(rowLister); ok {
+			positions[rl.Key()] = rl.Selected()
+		}
+	}
+	return positions
+}
+
+// restorePositions is capturePositions' other half: for every rowLister
+// panel that had a real selection, find that same project path in d.snap
+// (already replaced by the time this runs) and point that panel's cursor
+// back at it. A path that no longer appears — the project was removed, or
+// filtered/snoozed out by the new snapshot — is left exactly where clamp
+// would put it, the same graceful degradation reselectAfterEdit already
+// relies on.
+func (d *dashboard) restorePositions(positions map[string]string) {
+	for _, ctx := range d.layout.Sides() {
+		rl, ok := ctx.(rowLister)
+		if !ok {
+			continue
+		}
+		path := positions[rl.Key()]
+		if path == "" {
+			continue
+		}
+		for i, row := range rl.rowsFor(d.snap) {
+			if row.Path == path {
+				rl.SetCursor(i)
+				break
+			}
+		}
+	}
+}
+
+// applySnapshot replaces d.snap wholesale and keeps every rowLister panel's
+// cursor on the project it was on, identified by path rather than by
+// index — reloadBoard and every tick from d.feed both go through this.
+//
+// This generalizes what reselectAfterEdit already does for a single
+// in-place annotation edit on the currently focused panel: a wholesale
+// replacement can reorder or drop rows in every panel at once, not just the
+// one the user happens to be looking at, so this restores all of them.
+// Without it a live board that reorders rows out from under a fixed cursor
+// index silently moves the user's attention to a different project than the
+// one they were looking at — the exact bug an earlier task shipped for a
+// single keypress (bumping a priority moved the row, the cursor stayed at a
+// fixed index, and successive presses silently edited different
+// projects — caught only by driving the real board, not by any test), which
+// a background tick that fires every second without any keypress at all
+// would otherwise repeat far more often. See this task's own report.
+func (d *dashboard) applySnapshot(snap state.Snapshot) {
+	positions := d.capturePositions()
+	d.snap = snap
+	d.restorePositions(positions)
+}
+
+// applyFeedSnapshot is what every value from d.feed's own Snapshots()
+// channel does once it reaches the UI goroutine via pumpFeed's
+// QueueUpdateDraw call.
+//
+// It skips entirely while any modal has focus (search/filter prompt, help,
+// the palette, or a confirm overlay — d.layout.Modal() != nil, the same
+// guard every modal-opening path in this file already uses). This is
+// deliberate, not incidental: confirmModal's own onYes closures
+// (openInCmux/newCmuxWorkspace/resumeInCmux) capture the selected row and
+// its resolved filesystem path at the moment Confirm opens, not at Enter.
+// That was safe before this task only because every other path that
+// replaces d.snap is itself a keypress gated behind the same Modal() != nil
+// check — a confirm already open blocks a second one from opening. A
+// background tick is not a keypress and does not go through that gate on
+// its own, so without this skip a user could open "new workspace", wait
+// while a tick renames, removes, or reorders the row underneath, and press
+// Enter against a project that no longer matches what they confirmed
+// against. Skipping the tick here — rather than re-resolving the row at
+// Enter — was chosen because it is the smaller, already-established idiom
+// (everything else that can disturb d.snap already respects this same
+// guard) and because it has the added benefit of never reordering a row out
+// from under a live search or an in-progress filter either. The cost is a
+// board that can go briefly stale while a modal is open; the next tick (or
+// the tick that was skipped) catches it up the moment the modal closes,
+// since Feed never stops producing merely because this method chose not to
+// apply one.
+func (d *dashboard) applyFeedSnapshot(snap state.Snapshot) {
+	if d.layout.Modal() != nil {
+		return
+	}
+	d.applySnapshot(snap)
+	d.log.Add("scan", fmt.Sprintf("updated %d project(s), %d session(s) (%s)", len(snap.Rows), len(snap.Sessions), d.feed.Source()))
+}
+
+// pumpFeed relays feed's own Snapshots() to the UI goroutine for the life of
+// the dashboard. It never touches d directly — tview is not thread-safe,
+// and this tick is the first background writer this board has ever had —
+// every snapshot instead goes through app.QueueUpdateDraw, which runs
+// applyFeedSnapshot on tview's own event goroutine, serialized with every
+// keypress the same way redraw already is.
+//
+// stop exists only to bound the one hazard QueueUpdateDraw itself does not
+// guard against: once Application.Run's own event loop has broken (Stop was
+// called — "q", Ctrl+C, or the palette's quit), nothing ever drains its
+// internal update channel again, and a QueueUpdateDraw call landing after
+// that point blocks forever. Run's own wiring closes stop only once
+// app.Run() has already returned, so by construction this can race at most
+// one single in-flight enqueue attempt, never repeat, and never stop
+// pumpFeed itself from returning promptly: the possibly-stuck goroutine
+// that one attempt leaves behind is abandoned, not waited on, and the
+// process exits shortly after Run's own caller does regardless.
+func (d *dashboard) pumpFeed(app *tview.Application, feed Feed, stop <-chan struct{}) {
+	for {
+		select {
+		case <-stop:
+			return
+		case snap, ok := <-feed.Snapshots():
+			if !ok {
+				return
+			}
+			queued := make(chan struct{})
+			go func() {
+				app.QueueUpdateDraw(func() { d.applyFeedSnapshot(snap) })
+				close(queued)
+			}()
+			select {
+			case <-queued:
+			case <-stop:
+				return
+			}
+		}
+	}
+}
+
 // setRowAnnotation updates path's Annotation in the live snapshot in place,
 // so the very next frame's Render (Attention's snooze filter, SortRows'
-// pin/priority ranking) reflects the edit immediately. loadSnapshot's own
-// doc comment already flags why this is necessary: Run's snapshot is a
-// provisional one-shot load with no refresh loop yet, so nothing else would
-// ever pick an annotation edit up.
+// pin/priority ranking) reflects the edit immediately, without waiting for
+// d.feed's own next tick to notice the annotation store changed.
 func (d *dashboard) setRowAnnotation(path string, a model.Annotation) {
 	for i := range d.snap.Rows {
 		if d.snap.Rows[i].Path == path {
@@ -1627,7 +1732,25 @@ func (d *dashboard) redraw(tcell.Screen) bool {
 // is unresolved (d.flash — see runCmuxLogged: this task's own brief puts a
 // cmux error here, never in a modal), or the ordinary keybinding hints
 // otherwise. Exactly one of these applies at a time, checked in that order.
+//
+// Whichever of those applies, d.feed's own Source() — "local" or "server" —
+// is overlaid onto the right end, in whatever trailing padding is left (see
+// withRightTag): without it there is no way to tell "nothing changed" apart
+// from "nothing is watching" when the board sits still, which is exactly
+// the question this task's own manual verification exists to answer.
+// d.feed is nil for every dashboard built directly via newDashboard, as
+// every test in this package does unless it sets d.feed itself — the same
+// nil-guard convention d.annots/d.undo already establish — and the tag is
+// simply omitted in that case.
 func (d *dashboard) footerText(w int) string {
+	line := d.footerLine(w)
+	if d.feed == nil {
+		return line
+	}
+	return withRightTag(line, d.feed.Source(), w)
+}
+
+func (d *dashboard) footerLine(w int) string {
 	if d.prompt != nil {
 		return render.Pad(" "+d.prompt.Line(), w)
 	}

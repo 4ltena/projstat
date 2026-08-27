@@ -7,9 +7,6 @@ import (
 
 	"github.com/gdamore/tcell/v2"
 	"github.com/rivo/tview"
-
-	"github.com/4ltena/projstat/internal/model"
-	"github.com/4ltena/projstat/internal/tui/state"
 )
 
 // TestColonOpensThePaletteOverlay is the wiring-level proof that ":" reaches
@@ -128,8 +125,16 @@ func TestPaletteEnterRunsTheHighlightedEntryAndCloses(t *testing.T) {
 // with no Keys at all, so it is unreachable by any keypress except through
 // the palette. This confirms it is listed, that it is shown with no key
 // column, and that running it from the palette has the real, observable
-// effect reloadBoard promises — replacing the live snapshot and logging it
-// — not just that Handler was called.
+// effect reloadBoard promises: asking d.feed to refresh right now and
+// logging that it asked.
+//
+// Task 22 changed what reloadBoard actually does — it now delegates to
+// Feed.Refresh(), which is fire-and-forget by the interface's own design
+// (see feed.go's doc comment on Feed: the source of truth is push-based,
+// through Snapshots(), not a synchronous pull) — so this no longer asserts
+// that d.snap changed synchronously the way the old d.reload closure let it.
+// Whether a fresh snapshot actually lands is applyFeedSnapshot's own
+// contract, covered directly in feed_test.go.
 func TestPaletteListsAndRunsAKeylessAction(t *testing.T) {
 	d, app, _ := newTestDashboard(t, 80, 50)
 
@@ -146,23 +151,20 @@ func TestPaletteListsAndRunsAKeylessAction(t *testing.T) {
 		t.Errorf("Keys = %v, want none — an action with a real key is not what this test is proving", entry.Keys)
 	}
 
-	replacement := state.Build(
-		[]model.Project{{Path: "tools/replaced", Name: "replaced", Stage: model.StageCoding}},
-		nil, nil, nil, 1787000000,
-	)
-	d.reload = func() (state.Snapshot, error) { return replacement, nil }
+	feed := newSpyFeed("local")
+	d.feed = feed
 
 	pressNamed(app, d, tcell.KeyEnter, tcell.ModNone)
 
 	if d.palette != nil {
 		t.Error("running the keyless action should have closed the palette")
 	}
-	if len(d.snap.Rows) != 1 || d.snap.Rows[0].Path != "tools/replaced" {
-		t.Fatalf("running \"reload board\" did not replace the live snapshot: %+v", d.snap.Rows)
+	if feed.refreshed != 1 {
+		t.Fatalf("running \"reload board\" should have called Feed.Refresh exactly once, got %d calls", feed.refreshed)
 	}
 	found := false
 	for _, line := range d.log.Lines(200) {
-		if strings.Contains(line, "reloaded") {
+		if strings.Contains(line, "reload requested") {
 			found = true
 		}
 	}
