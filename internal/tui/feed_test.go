@@ -14,6 +14,7 @@ import (
 	"github.com/4ltena/projstat/internal/annot"
 	"github.com/4ltena/projstat/internal/config"
 	"github.com/4ltena/projstat/internal/model"
+	"github.com/4ltena/projstat/internal/tui/state"
 )
 
 func TestChooseFeedPrefersARunningServer(t *testing.T) {
@@ -310,4 +311,61 @@ func TestServerFeedFallsBackToLocalWhenTheStreamEnds(t *testing.T) {
 	// still primed and published on its own construction, and that value
 	// must reach this feed's own Snapshots() the same as any other tick.
 	recvSnapshotOrFail(t, feed, 2*time.Second)
+}
+
+// TestPublishLocalClosesTheNewFeedWhenServerFeedWasClosedMeanwhile is a
+// regression test for a lifecycle bug review found in pump: NewLocalFeed
+// does real git I/O (a full sweep) and can take non-trivial wall time, and
+// pump used to check f.done only before starting that call, not after. A
+// Close() landing while NewLocalFeed was still running would close whatever
+// was active at that moment, then pump would go on to publish the freshly
+// built localFeed into f.active regardless — a feed nothing would ever read
+// from again, its ticker goroutine leaking for the rest of the process's
+// life.
+//
+// This is deliberately not a goroutine-timing test: reproducing the actual
+// race would need the right interleaving between a live Close() call and a
+// live NewLocalFeed call, which is exactly the kind of test that is flaky
+// under CI and invisible to -race (this was never a data race — every read
+// and write here was already lock-protected — it was a lifecycle/ordering
+// bug). publishLocal is called directly and synchronously instead, with
+// f.done already closed, so the outcome is fully deterministic: "Close()
+// already happened" and "install lf as active" must be decided by the same
+// lock acquisition, which this proves without any timing dependency at all.
+func TestPublishLocalClosesTheNewFeedWhenServerFeedWasClosedMeanwhile(t *testing.T) {
+	f := &serverFeed{out: make(chan state.Snapshot, 1), done: make(chan struct{})}
+	close(f.done) // simulate Close() having already run while NewLocalFeed was in flight
+
+	lf := newSpyFeed("local")
+	if got := f.publishLocal(lf); got {
+		t.Error("publishLocal returned true after f.done was already closed, want false")
+	}
+	if !lf.closed {
+		t.Error("publishLocal did not close the localFeed built while f was being closed — this leaks its ticker goroutine")
+	}
+	if f.active == Feed(lf) {
+		t.Error("publishLocal must not install a feed built after Close() as f's active feed")
+	}
+}
+
+// TestPublishLocalInstallsTheNewFeedWhenNotClosed is publishLocal's other
+// half: the ordinary case, where f is still live and the newly built local
+// feed must actually take over — Source() flips to "local" and it is not
+// closed.
+func TestPublishLocalInstallsTheNewFeedWhenNotClosed(t *testing.T) {
+	f := &serverFeed{out: make(chan state.Snapshot, 1), done: make(chan struct{})}
+
+	lf := newSpyFeed("local")
+	if got := f.publishLocal(lf); !got {
+		t.Error("publishLocal returned false with f.done still open, want true")
+	}
+	if lf.closed {
+		t.Error("publishLocal closed the feed it was supposed to install")
+	}
+	if f.active != Feed(lf) {
+		t.Errorf("f.active = %v, want the published feed", f.active)
+	}
+	if f.source != "local" {
+		t.Errorf("f.source = %q, want %q", f.source, "local")
+	}
 }

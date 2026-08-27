@@ -526,16 +526,47 @@ func (f *serverFeed) pump(current Feed) {
 		default:
 		}
 
+		// NewLocalFeed does real git I/O (a full sweep) and can take
+		// non-trivial wall time — Close() can run at any point during it.
+		// The early f.done check above only rules out the case where Close()
+		// had already happened before this started; it says nothing about
+		// Close() happening while NewLocalFeed is in flight. publishLocal is
+		// what closes that second window: it re-checks f.done under the same
+		// lock it uses to publish lf, so "did Close() already run" and
+		// "install lf as active" are decided atomically. Without that, a
+		// Close() landing here would close the feed active at the time
+		// (already-dead lf's predecessor) while this lf itself — fully
+		// started, ticking — would still get published into f.active a
+		// moment later and never be told to stop, leaking its goroutine for
+		// the rest of the process's life.
 		lf, err := NewLocalFeed(f.root, f.cfg, f.annots)
 		if err != nil {
 			// NewLocalFeed's own doc comment notes it has nothing in it that
 			// can actually fail today; this is defensive, not reachable.
 			return
 		}
-		f.mu.Lock()
-		f.source = "local"
-		f.active = lf
-		f.mu.Unlock()
+		if !f.publishLocal(lf) {
+			return
+		}
 		current = lf
 	}
+}
+
+// publishLocal installs lf as f's active feed unless f has already been
+// closed, in which case it closes lf instead (so a localFeed built while
+// Close() was in flight — see pump's own doc comment — never leaks its
+// ticker goroutine) and reports false so pump knows to stop rather than
+// loop on a feed nothing is ever meant to read from again.
+func (f *serverFeed) publishLocal(lf Feed) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	select {
+	case <-f.done:
+		_ = lf.Close()
+		return false
+	default:
+	}
+	f.source = "local"
+	f.active = lf
+	return true
 }
