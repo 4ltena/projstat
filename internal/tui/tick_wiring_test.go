@@ -8,6 +8,7 @@ import (
 	"github.com/rivo/tview"
 
 	"github.com/4ltena/projstat/internal/model"
+	"github.com/4ltena/projstat/internal/session"
 	"github.com/4ltena/projstat/internal/tui/state"
 )
 
@@ -271,5 +272,61 @@ func TestConfirmedCmuxActionSurvivesATickWithoutDisturbingTheOpenModal(t *testin
 	}
 	if !found {
 		t.Errorf("runCmux args = %v, want them to reference %q — the row Confirm opened against", (*calls)[0], want)
+	}
+}
+
+// TestApplySnapshotKeepsSessionsCursorOnTheSameCWDAcrossReorder is Fix 1 of
+// the final-review fix wave's own brief: rowLister — and so
+// capturePositions/restorePositions before this fix — deliberately excluded
+// Sessions, on the reasoning that it never sorts by annotation state, so its
+// cursor "never goes stale this way." That is true for a single in-place
+// annotation edit (reselectAfterEdit's own narrower case), but not for a
+// live tick: sortSessions (state.go) ranks by session.Urgency then
+// LastEventTS, both of which move on their own — a status transition or a
+// new event — with zero keypress involved. cursorPanel (app.go) closes that
+// gap by covering Sessions too, keyed by CWD rather than Path (see
+// Sessions.Selected's own doc comment).
+//
+// This constructs the "before"/"after" Snapshots directly (bypassing
+// state.Build) so the reorder is exact and hand-controlled, the same way
+// reorderTestSnapshot controls Attention/Projects' reorder via a pin.
+func TestApplySnapshotKeepsSessionsCursorOnTheSameCWDAcrossReorder(t *testing.T) {
+	before := state.Snapshot{
+		TakenAt: reorderTestNow,
+		Sessions: []session.Session{
+			{SID: "s1", CWD: "sess/s1", Status: session.Idle, Since: reorderTestNow, LastEventTS: reorderTestNow},
+			{SID: "s2", CWD: "sess/s2", Status: session.Idle, Since: reorderTestNow, LastEventTS: reorderTestNow - 10},
+			{SID: "s3", CWD: "sess/s3", Status: session.Idle, Since: reorderTestNow, LastEventTS: reorderTestNow - 20},
+		},
+	}
+	d, app := wireTestDashboard(t, before, 80, 50)
+
+	d.layout.FocusIndex(3) // Sessions
+	app.ForceDraw()
+	if got := d.sessions.Selected(); got != "sess/s1" {
+		t.Fatalf("fixture assumption broken: Sessions cursor0 Selected() = %q, want sess/s1", got)
+	}
+	press(app, d, 'j')
+	if got := d.sessions.Selected(); got != "sess/s2" {
+		t.Fatalf("fixture assumption broken after j: Sessions Selected() = %q, want sess/s2", got)
+	}
+
+	// sess/s2 transitions to Running (session.Urgency ranks it ahead of
+	// Idle), promoting it from index 1 to index 0 — the exact live-tick
+	// reorder the old rowLister-only restore path could never catch for
+	// Sessions.
+	after := state.Snapshot{
+		TakenAt: reorderTestNow + 1,
+		Sessions: []session.Session{
+			{SID: "s2", CWD: "sess/s2", Status: session.Running, Since: reorderTestNow, LastEventTS: reorderTestNow + 1},
+			{SID: "s1", CWD: "sess/s1", Status: session.Idle, Since: reorderTestNow, LastEventTS: reorderTestNow},
+			{SID: "s3", CWD: "sess/s3", Status: session.Idle, Since: reorderTestNow, LastEventTS: reorderTestNow - 20},
+		},
+	}
+	d.applySnapshot(after)
+	app.ForceDraw()
+
+	if got := d.sessions.Selected(); got != "sess/s2" {
+		t.Errorf("Sessions cursor followed the fixed index instead of the CWD: Selected() = %q, want sess/s2 (a tick reordered the list underneath it)", got)
 	}
 }

@@ -708,12 +708,28 @@ func (d *dashboard) selectedRow() (state.Row, bool) {
 // Projects (rowsFor wraps s.Active()/s.Rows plus its own filter, sorted the
 // same way minus severity). Sessions is deliberately not one of these: it
 // never sorts by annotation state at all (sortSessions ranks by
-// session.Urgency and recency only), so its cursor never goes stale this
-// way. Tasks is not one either: it tracks a single project via SetProject,
-// not a sorted list, so there is nothing for its cursor to fall behind.
+// session.Urgency and recency only), so its cursor never goes stale across a
+// single in-place annotation edit — reselectAfterEdit's own narrower case,
+// the only thing this interface still covers. A live tick can still reorder
+// Sessions (LastEventTS and Urgency both move without any keypress) — that
+// wholesale-replacement case is cursorPanel's, below, not this one's.
 type rowLister interface {
 	Context
 	rowsFor(state.Snapshot) []state.Row
+	SetCursor(int)
+}
+
+// cursorPanel is implemented by every side panel whose selection needs to
+// survive a wholesale snapshot replacement (a live tick, or reloadBoard) —
+// every rowLister (Attention, Projects — see rowLister's own doc comment)
+// plus Sessions, whose rows are live sessions rather than state.Row and so
+// are identified by CWD instead of Path (see Sessions.Selected's own doc
+// comment for why). Tasks is not one either, for the same reason rowLister
+// excludes it: it tracks a single project's own task rows via SetProject,
+// not a snapshot-wide sorted list.
+type cursorPanel interface {
+	Context
+	rowKeys(state.Snapshot) []string
 	SetCursor(int)
 }
 
@@ -746,58 +762,62 @@ func (d *dashboard) reselectAfterEdit(path string) {
 	}
 }
 
-// capturePositions reads every rowLister panel's currently selected project
-// path — not just whichever one is focused — before d.snap is about to be
-// replaced wholesale. applySnapshot is the only caller.
+// capturePositions reads every cursorPanel panel's currently selected key
+// (a project path for Attention/Projects, a session CWD for Sessions) — not
+// just whichever one is focused — before d.snap is about to be replaced
+// wholesale. applySnapshot is the only caller.
 func (d *dashboard) capturePositions() map[string]string {
 	positions := make(map[string]string)
 	for _, ctx := range d.layout.Sides() {
-		if rl, ok := ctx.(rowLister); ok {
-			positions[rl.Key()] = rl.Selected()
+		if cp, ok := ctx.(cursorPanel); ok {
+			positions[cp.Key()] = cp.Selected()
 		}
 	}
 	return positions
 }
 
-// restorePositions is capturePositions' other half: for every rowLister
-// panel that had a real selection, find that same project path in d.snap
-// (already replaced by the time this runs) and point that panel's cursor
-// back at it. A path that no longer appears — the project was removed, or
-// filtered/snoozed out by the new snapshot — is left exactly where clamp
-// would put it, the same graceful degradation reselectAfterEdit already
-// relies on.
+// restorePositions is capturePositions' other half: for every cursorPanel
+// panel that had a real selection, find that same key in d.snap (already
+// replaced by the time this runs) and point that panel's cursor back at it.
+// A key that no longer appears — the project was removed, or
+// filtered/snoozed out by the new snapshot, or the session ended — is left
+// exactly where clamp would put it, the same graceful degradation
+// reselectAfterEdit already relies on.
 func (d *dashboard) restorePositions(positions map[string]string) {
 	for _, ctx := range d.layout.Sides() {
-		rl, ok := ctx.(rowLister)
+		cp, ok := ctx.(cursorPanel)
 		if !ok {
 			continue
 		}
-		path := positions[rl.Key()]
-		if path == "" {
+		key := positions[cp.Key()]
+		if key == "" {
 			continue
 		}
-		for i, row := range rl.rowsFor(d.snap) {
-			if row.Path == path {
-				rl.SetCursor(i)
+		for i, k := range cp.rowKeys(d.snap) {
+			if k == key {
+				cp.SetCursor(i)
 				break
 			}
 		}
 	}
 }
 
-// applySnapshot replaces d.snap wholesale and keeps every rowLister panel's
-// cursor on the project it was on, identified by path rather than by
+// applySnapshot replaces d.snap wholesale and keeps every cursorPanel
+// panel's cursor on the row it was on, identified by key rather than by
 // index — reloadBoard and every tick from d.feed both go through this.
 //
 // This generalizes what reselectAfterEdit already does for a single
 // in-place annotation edit on the currently focused panel: a wholesale
 // replacement can reorder or drop rows in every panel at once, not just the
-// one the user happens to be looking at, so this restores all of them.
-// Without it a live board that reorders rows out from under a fixed cursor
-// index silently moves the user's attention to a different project than the
-// one they were looking at — the exact bug an earlier task shipped for a
-// single keypress (bumping a priority moved the row, the cursor stayed at a
-// fixed index, and successive presses silently edited different
+// one the user happens to be looking at, so this restores all of them —
+// Sessions included, whose own sort (session.Urgency, then LastEventTS) can
+// reorder its rows on every single tick with zero keypress involved, unlike
+// Attention/Projects which only reorder on an annotation edit. Without it a
+// live board that reorders rows out from under a fixed cursor index
+// silently moves the user's attention to a different project (or session)
+// than the one they were looking at — the exact bug an earlier task shipped
+// for a single keypress (bumping a priority moved the row, the cursor
+// stayed at a fixed index, and successive presses silently edited different
 // projects — caught only by driving the real board, not by any test), which
 // a background tick that fires every second without any keypress at all
 // would otherwise repeat far more often. See this task's own report.

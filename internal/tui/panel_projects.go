@@ -57,6 +57,18 @@ func (p *Projects) rowsFor(s state.Snapshot) []state.Row {
 	return Filter(base, p.filter)
 }
 
+// rowKeys is cursorPanel's own row-identity accessor (app.go's
+// capturePositions/restorePositions) — the same rowsFor, mapped down to just
+// the Path each row is identified by.
+func (p *Projects) rowKeys(s state.Snapshot) []string {
+	rows := p.rowsFor(s)
+	keys := make([]string, len(rows))
+	for i, r := range rows {
+		keys[i] = r.Path
+	}
+	return keys
+}
+
 func (p *Projects) Selected() string {
 	if p.cursor < 0 || p.cursor >= len(p.rows) {
 		return ""

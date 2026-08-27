@@ -44,6 +44,20 @@ func (p *Sessions) Selected() string {
 	return p.sessions[p.cursor].CWD
 }
 
+// rowKeys is cursorPanel's own row-identity accessor (app.go's
+// capturePositions/restorePositions), keyed by CWD — matching
+// Selected() (see its own doc comment for why Sessions has no resolved
+// project path of its own to use instead) — so a live tick that reorders
+// Sessions by Urgency/LastEventTS moves the cursor with the row it was on
+// instead of leaving it at a now-unrelated numeric index.
+func (p *Sessions) rowKeys(s state.Snapshot) []string {
+	keys := make([]string, len(s.Sessions))
+	for i, sess := range s.Sessions {
+		keys[i] = sess.CWD
+	}
+	return keys
+}
+
 func (p *Sessions) Bindings() BindingSet {
 	return p.searchBindings(BindingSet{
 		{Keys: []string{"j", "Down"}, Description: "down"},

@@ -49,6 +49,18 @@ func (a *Attention) Render(s state.Snapshot, w, h int) []string {
 // on every annotation edit, so the row under the cursor can move.
 func (a *Attention) rowsFor(s state.Snapshot) []state.Row { return s.Attention() }
 
+// rowKeys is cursorPanel's own row-identity accessor (app.go's
+// capturePositions/restorePositions) — the same rowsFor, mapped down to just
+// the Path each row is identified by.
+func (a *Attention) rowKeys(s state.Snapshot) []string {
+	rows := a.rowsFor(s)
+	keys := make([]string, len(rows))
+	for i, r := range rows {
+		keys[i] = r.Path
+	}
+	return keys
+}
+
 func (a *Attention) Selected() string {
 	if a.cursor < 0 || a.cursor >= len(a.rows) {
 		return ""
