@@ -161,3 +161,96 @@ func TestMouseHoverPastLastRowDoesNothing(t *testing.T) {
 		t.Errorf("Attention.cursor = %d after hovering past the last real row, want unchanged %d", d.attention.cursor, before)
 	}
 }
+
+// TestMouseClickOnMainPanelFocusesMain covers fix-round-1 finding 1: a
+// click on d.mainView's own rect (the reflecting detail panel on the
+// right) focuses Main through Layout.FocusMain, the same target the "0"
+// key already reaches (see TestZeroKeyFocusesMain, which this test
+// mirrors) — d.sideAt only ever covers the four side panels, so Main needs
+// its own hit test in handleMouse.
+func TestMouseClickOnMainPanelFocusesMain(t *testing.T) {
+	d, app, _ := newTestDashboard(t, 80, 50)
+	app.ForceDraw()
+
+	if got := d.layout.Focused().Key(); got != d.attention.Key() {
+		t.Fatalf("test setup: initial focus = %q, want %q", got, d.attention.Key())
+	}
+
+	x, y, _, _ := d.mainView.GetRect()
+	ev, _ := d.handleMouse(tcell.NewEventMouse(x+2, y+2, tcell.Button1, tcell.ModNone), tview.MouseLeftDown)
+
+	if ev != nil {
+		t.Error("handleMouse returned a non-nil event for a handled Main click, want it consumed (nil)")
+	}
+	if got := d.layout.Focused().Key(); got != d.main.Key() {
+		t.Errorf("Focused().Key() = %q after clicking Main, want %q", got, d.main.Key())
+	}
+}
+
+// TestMouseClickWhileModalOpenDoesNotReassignFocus covers fix-round-1
+// finding 2's click half: pageBoard (and every side panel's TextView on
+// it) stays visible — just visually covered — under help/palette/confirm/
+// the search prompt, so a click landing on a still-valid side-panel rect
+// while a modal has focus must not touch Layout.focused at all. Left
+// unguarded, the click would silently pick a different "underlying" panel
+// than the one the user actually had selected before the modal opened —
+// surfacing only once the modal closes and ClearModal restores it.
+func TestMouseClickWhileModalOpenDoesNotReassignFocus(t *testing.T) {
+	d, app, _ := newTestDashboard(t, 80, 50)
+	press(app, d, '2') // focus Projects
+	press(app, d, '/') // open the search prompt: a modal on top of Projects
+
+	if d.layout.Modal() == nil {
+		t.Fatal("test setup: \"/\" did not open a modal")
+	}
+	if got := d.layout.Underlying().Key(); got != d.projects.Key() {
+		t.Fatalf("test setup: Underlying().Key() = %q, want %q (Projects, under the modal)", got, d.projects.Key())
+	}
+	focusedBefore := d.layout.Focused().Key()
+
+	// Click on Attention's own still-valid (but visually covered) rect —
+	// a different panel than the one currently underlying the modal, so a
+	// bug here is observable as Underlying() changing to "attention".
+	rect := d.views[d.attention.Key()]
+	x, y, _, _ := rect.GetRect()
+	ev, _ := d.handleMouse(tcell.NewEventMouse(x+2, y+2, tcell.Button1, tcell.ModNone), tview.MouseLeftDown)
+
+	if ev != nil {
+		t.Error("handleMouse returned a non-nil event for a click while a modal is open, want it swallowed but the event itself still consumed (nil) — see doc comment")
+	}
+	if got := d.layout.Focused().Key(); got != focusedBefore {
+		t.Errorf("Focused().Key() = %q after a click while a modal is open, want unchanged %q", got, focusedBefore)
+	}
+	if got := d.layout.Underlying().Key(); got != d.projects.Key() {
+		t.Errorf("Underlying().Key() = %q after a click while a modal is open, want unchanged %q (Projects) — not the panel that was clicked", got, d.projects.Key())
+	}
+}
+
+// TestMouseHoverWhileModalOpenDoesNotMoveCursor covers fix-round-1 finding
+// 2's hover half: ordinary mouse movement over the focused panel's own
+// (visually covered) row while a modal is open must not move that panel's
+// cursor — otherwise reading whatever the modal shows would silently drag
+// the invisible board's selection around underneath it.
+func TestMouseHoverWhileModalOpenDoesNotMoveCursor(t *testing.T) {
+	d, app, _ := newTestDashboard(t, 80, 50)
+	press(app, d, '2') // focus Projects
+	before := d.projects.cursor
+
+	press(app, d, '/') // open the search prompt: a modal on top of Projects
+	if d.layout.Modal() == nil {
+		t.Fatal("test setup: \"/\" did not open a modal")
+	}
+
+	v := d.views[d.projects.Key()]
+	ix, iy, _, _ := v.GetInnerRect()
+	// Row offset 1 — a different row than the cursor's current one (0),
+	// so a bug here is observable as the cursor actually moving.
+	ev, _ := d.handleMouse(tcell.NewEventMouse(ix, iy+1, tcell.ButtonNone, tcell.ModNone), tview.MouseMove)
+
+	if ev != nil {
+		t.Error("handleMouse returned a non-nil event for a hover while a modal is open, want it swallowed (nil) — see doc comment")
+	}
+	if d.projects.cursor != before {
+		t.Errorf("Projects.cursor = %d after hovering while a modal is open, want unchanged %d", d.projects.cursor, before)
+	}
+}

@@ -493,26 +493,52 @@ func (d *dashboard) handleKey(ev *tcell.EventKey) *tcell.EventKey {
 // system alongside Layout's own — exactly what this package has always
 // avoided (see modal.go's doc comment on confirmModal).
 //
-// Only two actions are handled: a click on any side panel focuses it
-// through Layout.Focus (never tview's native focus), and a hover
+// Three things are handled: a click on any side panel focuses it through
+// Layout.Focus, a click on the main panel focuses it through
+// Layout.FocusMain (never tview's native focus either way), and a hover
 // (MouseMove, no button) over the row currently under the pointer moves
 // that panel's own cursor to it — but only while that panel already has
 // focus (Layout.Underlying()), the same "which panel is focused" gate
 // handleKey's own routing already uses for j/k. Hovering an unfocused
 // panel does nothing; use a click to focus it first.
 //
+// Both cases are also gated on d.layout.Modal() == nil, the same "modal
+// takes focus ahead of sides/main entirely" invariant openPalette and
+// friends already enforce for keyboard input. pageBoard stays visible
+// (just visually covered) while a modal is drawn on top of it, so the four
+// side TextViews keep real, current, hittable rects the whole time a
+// modal has focus — without this guard, a click could silently reassign
+// Layout.focused out from under the modal (surfacing only once the modal
+// closes and ClearModal restores "whatever had focus before" — now the
+// wrong panel), and a stray hover could move an invisible panel's cursor
+// unnoticed. None of this package's modals (help/palette/confirm/prompt)
+// have any mouse handling of their own — they are deliberately
+// keyboard-only Contexts, not raw tview primitives — so a modal-open mouse
+// event is swallowed outright (returns nil) rather than left for the
+// invisible board underneath to react to.
+//
 // Every other action (right-click, scroll wheel, drag, etc.) passes
 // through unchanged to whatever tview would otherwise do with it — this
-// package claims only the two mouse actions it actually has a use for.
+// package claims only the mouse actions it actually has a use for.
 func (d *dashboard) handleMouse(event *tcell.EventMouse, action tview.MouseAction) (*tcell.EventMouse, tview.MouseAction) {
 	x, y := event.Position()
 	switch action {
 	case tview.MouseLeftDown, tview.MouseLeftClick:
+		if d.layout.Modal() != nil {
+			return nil, action
+		}
 		if ctx, ok := d.sideAt(x, y); ok {
 			d.layout.Focus(ctx.Key())
 			return nil, action
 		}
+		if d.mainView.InRect(x, y) {
+			d.layout.FocusMain()
+			return nil, action
+		}
 	case tview.MouseMove:
+		if d.layout.Modal() != nil {
+			return nil, action
+		}
 		focused := d.layout.Underlying()
 		hv, ok := focused.(hoverable)
 		if !ok {
