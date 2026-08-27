@@ -167,6 +167,23 @@ func (l *list) clamp(count, height int) {
 	}
 }
 
+// RowAtOffset translates a 0-based row offset within this panel's own
+// visible content area (0 = the first drawn line) into an absolute row
+// index — the inverse of window()'s own l.top slicing, used to let a mouse
+// hover move the cursor to whatever row is under the pointer. ok is false
+// for an offset outside [0, currently-visible row count) — a hover below
+// the last real row into blank padding, or a negative offset.
+func (l *list) RowAtOffset(offset int) (int, bool) {
+	if offset < 0 {
+		return 0, false
+	}
+	idx := l.top + offset
+	if idx < 0 || idx >= l.count {
+		return 0, false
+	}
+	return idx, true
+}
+
 // Title renders "[N] Name" plus the live position, which lazygit puts in the
 // bottom-right of every list frame.
 func (l *list) Title() string {

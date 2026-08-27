@@ -398,6 +398,8 @@ func newPanelView() *tview.TextView {
 func (d *dashboard) wire(app *tview.Application) {
 	d.app = app
 	app.SetInputCapture(d.handleKey)
+	app.SetMouseCapture(d.handleMouse)
+	app.EnableMouse(true)
 	app.SetBeforeDrawFunc(d.redraw)
 	app.SetRoot(d.pages, true)
 }
@@ -481,6 +483,68 @@ func (d *dashboard) handleKey(ev *tcell.EventKey) *tcell.EventKey {
 	}
 
 	return ev
+}
+
+// handleMouse is this package's own mouse routing, the mouse counterpart to
+// handleKey — see this task's own brief on why it swallows every event it
+// acts on (returns nil) rather than letting tview's own primitives see it:
+// TextView.MouseHandler's own default behavior on MouseLeftDown calls
+// tview's native setFocus, which would create a second, parallel focus
+// system alongside Layout's own — exactly what this package has always
+// avoided (see modal.go's doc comment on confirmModal).
+//
+// Only two actions are handled: a click on any side panel focuses it
+// through Layout.Focus (never tview's native focus), and a hover
+// (MouseMove, no button) over the row currently under the pointer moves
+// that panel's own cursor to it — but only while that panel already has
+// focus (Layout.Underlying()), the same "which panel is focused" gate
+// handleKey's own routing already uses for j/k. Hovering an unfocused
+// panel does nothing; use a click to focus it first.
+//
+// Every other action (right-click, scroll wheel, drag, etc.) passes
+// through unchanged to whatever tview would otherwise do with it — this
+// package claims only the two mouse actions it actually has a use for.
+func (d *dashboard) handleMouse(event *tcell.EventMouse, action tview.MouseAction) (*tcell.EventMouse, tview.MouseAction) {
+	x, y := event.Position()
+	switch action {
+	case tview.MouseLeftDown, tview.MouseLeftClick:
+		if ctx, ok := d.sideAt(x, y); ok {
+			d.layout.Focus(ctx.Key())
+			return nil, action
+		}
+	case tview.MouseMove:
+		focused := d.layout.Underlying()
+		hv, ok := focused.(hoverable)
+		if !ok {
+			break
+		}
+		v, ok := d.views[focused.Key()]
+		if !ok || !v.InRect(x, y) {
+			break
+		}
+		_, innerY, _, _ := v.GetInnerRect()
+		if idx, ok := hv.RowAtOffset(y - innerY); ok {
+			hv.SetCursor(idx)
+			return nil, action
+		}
+	}
+	return event, action
+}
+
+// sideAt is handleMouse's own hit test: which side panel's screen box (if
+// any) contains (x, y). Uses InRect (the whole box, border included) rather
+// than InInnerRect — a click that lands on a panel's own border still
+// reasonably focuses it, and for the hover case in handleMouse,
+// RowAtOffset's own bounds check already rejects a border-row offset, so
+// there is nothing extra InInnerRect buys here for the cost of a second,
+// slightly different hit-test.
+func (d *dashboard) sideAt(x, y int) (Context, bool) {
+	for _, ctx := range d.layout.Sides() {
+		if v, ok := d.views[ctx.Key()]; ok && v.InRect(x, y) {
+			return ctx, true
+		}
+	}
+	return nil, false
 }
 
 // textInput is implemented by any focused Context that wants to swallow
@@ -763,6 +827,17 @@ type rowLister interface {
 type cursorPanel interface {
 	Context
 	rowKeys(state.Snapshot) []string
+	SetCursor(int)
+}
+
+// hoverable is implemented by every side panel — RowAtOffset and SetCursor
+// both live on the embedded list (panel_list.go), so all four satisfy this
+// automatically. Used to let a mouse hover move a panel's own cursor the
+// same way j/k or n/N already do, without the mouse-handling code needing
+// to know which concrete panel type is currently focused.
+type hoverable interface {
+	Context
+	RowAtOffset(offset int) (int, bool)
 	SetCursor(int)
 }
 
