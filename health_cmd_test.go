@@ -13,6 +13,7 @@ import (
 	"github.com/4ltena/projstat/internal/health"
 	"github.com/4ltena/projstat/internal/model"
 	"github.com/4ltena/projstat/internal/session"
+	"github.com/4ltena/projstat/internal/tui/render"
 )
 
 const testNow = int64(1787000000) // fixed clock, matches internal/health's test convention
@@ -200,10 +201,10 @@ func TestSubStageLabel(t *testing.T) {
 // to verify wrapping stays under the row cap without any truncation marker.
 func TestWrapNextActionRealWorldLongLine(t *testing.T) {
 	line := strings.Repeat("あ", 415)
-	rows, truncated := wrapNextAction([]string{line}, nextActionWidth, nextActionMaxRows)
+	rows, truncated := wrapNextAction([]string{line}, nextActionWidth, render.MaxNextActionRows)
 
 	if truncated {
-		t.Errorf("truncated = true, want false: a single 415-rune line at width %d fits in %d rows", nextActionWidth, nextActionMaxRows)
+		t.Errorf("truncated = true, want false: a single 415-rune line at width %d fits in %d rows", nextActionWidth, render.MaxNextActionRows)
 	}
 	wantRows := 5 // ceil(415/100)
 	if len(rows) != wantRows {
@@ -220,17 +221,18 @@ func TestWrapNextActionRealWorldLongLine(t *testing.T) {
 }
 
 // TestWrapNextActionCapsAndMarksTheCut covers the 6-row cap itself: content
-// that wraps to more than nextActionMaxRows rows must be cut down to exactly
-// nextActionMaxRows, with the last row a marker naming how much was cut.
+// that wraps to more than render.MaxNextActionRows rows must be cut down to
+// exactly render.MaxNextActionRows, with the last row a marker naming how
+// much was cut.
 func TestWrapNextActionCapsAndMarksTheCut(t *testing.T) {
 	lines := []string{strings.Repeat("a", 350), strings.Repeat("b", 350)} // 4 rows each at width 100 = 8 rows
-	rows, truncated := wrapNextAction(lines, nextActionWidth, nextActionMaxRows)
+	rows, truncated := wrapNextAction(lines, nextActionWidth, render.MaxNextActionRows)
 
 	if !truncated {
 		t.Fatal("truncated = false, want true")
 	}
-	if len(rows) != nextActionMaxRows {
-		t.Fatalf("len(rows) = %d, want %d", len(rows), nextActionMaxRows)
+	if len(rows) != render.MaxNextActionRows {
+		t.Fatalf("len(rows) = %d, want %d", len(rows), render.MaxNextActionRows)
 	}
 	last := rows[len(rows)-1]
 	if !strings.Contains(last, "3") {

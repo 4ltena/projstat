@@ -29,6 +29,16 @@ func SubStageLabel(jp string) string {
 	return "?"
 }
 
+// LookupSubStageLabel is SubStageLabel's non-defaulting form: it reports
+// whether jp matched one of the seven known classifier constants, letting a
+// caller choose its own fallback instead of "?" — health_cmd.go's JSON
+// output echoes the raw value instead, since machine-readable output favors
+// preserving unrecognized data over a lossy placeholder.
+func LookupSubStageLabel(jp string) (string, bool) {
+	en, ok := subStageLabels[jp]
+	return en, ok
+}
+
 // HealthMark is a single column standing in for a health level, so a list can
 // carry it without spending width on words.
 func HealthMark(l health.Level) string {

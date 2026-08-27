@@ -9,33 +9,21 @@ import (
 	"time"
 
 	"github.com/4ltena/projstat/internal/board"
-	"github.com/4ltena/projstat/internal/classify"
 	"github.com/4ltena/projstat/internal/config"
 	"github.com/4ltena/projstat/internal/health"
 	"github.com/4ltena/projstat/internal/model"
 	"github.com/4ltena/projstat/internal/session"
+	"github.com/4ltena/projstat/internal/tui/render"
 	"github.com/4ltena/projstat/internal/tui/state"
 )
 
-// subStageEN maps classify's Japanese sub-stage constants to short English
-// labels for terminal-width rendering. classify.go owns the constants; this
-// mapping never changes them.
-var subStageEN = map[string]string{
-	classify.SubIdea:   "1 Idea",
-	classify.SubSpec:   "2 Spec",
-	classify.SubPlan:   "3 Plan",
-	classify.SubImpl:   "4 Impl",
-	classify.SubReview: "5 Review",
-	classify.SubDone:   "6 Done",
-	classify.SubMaint:  "7 Maint",
-}
-
 // subStageLabel returns the short English label for sub, or sub itself when
 // it is not one of the seven known constants (e.g. the "missing path"
-// placeholder board.Build writes).
+// placeholder board.Build writes) — see render.LookupSubStageLabel's own
+// doc comment on why this consumer's fallback differs from render's.
 func subStageLabel(sub string) string {
-	if v, ok := subStageEN[sub]; ok {
-		return v
+	if en, ok := render.LookupSubStageLabel(sub); ok {
+		return en
 	}
 	return sub
 }
@@ -45,11 +33,6 @@ func subStageLabel(sub string) string {
 // dependency here) — for the Japanese text these lines usually carry, a rune
 // count is close enough for a soft wrap that is never padded or aligned.
 const nextActionWidth = 100
-
-// nextActionMaxRows bounds the rendered next-action block regardless of how
-// many lines currentdoc handed back or how long each one is. The full text is
-// never altered — only the text rendering here is capped; JSON keeps it whole.
-const nextActionMaxRows = 6
 
 // taskRowCap bounds how many task rows are printed per attention project.
 const taskRowCap = 5
@@ -302,7 +285,7 @@ func renderNextAction(w io.Writer, lines []string) {
 		return
 	}
 	fmt.Fprintln(w, "  next action:")
-	rows, _ := wrapNextAction(lines, nextActionWidth, nextActionMaxRows)
+	rows, _ := wrapNextAction(lines, nextActionWidth, render.MaxNextActionRows)
 	for _, r := range rows {
 		fmt.Fprintf(w, "    %s\n", r)
 	}
