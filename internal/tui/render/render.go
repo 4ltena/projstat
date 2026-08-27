@@ -18,8 +18,14 @@ import (
 
 // ProjectList renders one line per row, each exactly w columns wide.
 //
-// The layout gives the path whatever the fixed columns do not take, because
-// the path is the only field a reader uses to identify a row.
+// The layout gives the name whatever the fixed columns do not take. It
+// shows path.Base(r.Path) — the project's own folder name — rather than
+// the full path: a category prefix like "tools/" reads as noise at a
+// glance across a list of ~87 projects the user already knows by folder
+// name. r.Path itself, not this display string, stays the identifying
+// field everywhere else in this package (annotation storage, cursor
+// restoration, cmux resolution) — same split SessionList already makes
+// between s.CWD (identity) and path.Base(s.CWD) (what it shows).
 func ProjectList(rows []state.Row, w int) []string {
 	const (
 		markCol  = 1
@@ -37,7 +43,7 @@ func ProjectList(rows []state.Row, w int) []string {
 		var b strings.Builder
 		b.WriteString(HealthMark(r.Health.Level))
 		b.WriteString(" ")
-		b.WriteString(Pad(TruncatePath(r.Path, pathCol), pathCol))
+		b.WriteString(Pad(TruncatePath(path.Base(r.Path), pathCol), pathCol))
 		if pathCol != w-markCol-gap {
 			b.WriteString(" ")
 			b.WriteString(Pad(stageText(r), stageCol))

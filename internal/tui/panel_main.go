@@ -19,7 +19,7 @@ type Main struct {
 func NewMain() *Main { return &Main{} }
 
 func (m *Main) Key() string          { return "main" }
-func (m *Main) Title() string        { return "Detail" }
+func (m *Main) Title() string        { return "[0] Detail" }
 func (m *Main) Kind() Kind           { return KindMain }
 func (m *Main) Bindings() BindingSet { return nil }
 

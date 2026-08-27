@@ -287,8 +287,13 @@ func TestColorizeRowsEscapesALiteralBracketWithoutCorruptingWidth(t *testing.T) 
 	if got := len([]rune(content)); got != innerW {
 		t.Fatalf("content width = %d runes, want exactly %d: %q", got, innerW, content)
 	}
-	if !strings.Contains(content, bracketPath) {
-		t.Errorf("row content = %q, want it to contain the literal path %q with its bracket intact", content, bracketPath)
+	// ProjectList now displays path.Base(r.Path) rather than the full path
+	// (see render.ProjectList's own doc comment), so the screen shows just
+	// the bracket path's leaf, "y[z]" — still the same literal-bracket
+	// content this test exists to check for, just no longer prefixed with
+	// the "x/" this fixture's path also happens to carry.
+	if wantLeaf := "y[z]"; !strings.Contains(content, wantLeaf) {
+		t.Errorf("row content = %q, want it to contain the literal leaf %q with its bracket intact", content, wantLeaf)
 	}
 	// tview.Escape's own encoding of a literal "[" is "[]" appended right
 	// after it; a "[]" surviving unconsumed onto the actual screen would be
