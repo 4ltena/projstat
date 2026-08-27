@@ -361,6 +361,113 @@ func TestFooterStaysExactlyTheGivenWidthWithJapaneseInput(t *testing.T) {
 	}
 }
 
+// searchReorderTestProjects builds three OffTrack projects sharing
+// reorderTestProjects' own SubStage+Signals shape (tick_wiring_test.go;
+// state's own TestBuildAttachesHealthAndSession proves it lands at
+// OffTrack), named so a "keep" search matches exactly two of the three
+// (keep-a, keep-b) and excludes the third (skip) — reorderTestProjects' own
+// p1/p2/p3 names give no term that isolates two rows this way.
+func searchReorderTestProjects(now int64) []model.Project {
+	day := func(n int64) int64 { return now - n*86400 }
+	mk := func(path string, staleDays int64) model.Project {
+		return model.Project{
+			Path: path, Name: path, Stage: model.StageCoding, SubStage: "⑤ 最終レビュー・マージ前",
+			Signals: model.Signals{
+				IsGitRepo: true, Branch: "feat/x", OnFeatureBranch: true,
+				HasUpstream: true, Ahead: 1, LastActivityUnix: day(staleDays),
+			},
+		}
+	}
+	return []model.Project{
+		mk("proj/keep-a", 31),
+		mk("proj/skip", 32),
+		mk("proj/keep-b", 33),
+	}
+}
+
+// searchReorderTestSnapshot is reorderTestSnapshot (tick_wiring_test.go)
+// over searchReorderTestProjects: nil for the initial [keep-a, skip,
+// keep-b] order, or pinning keep-b to reorder it to [keep-b, keep-a, skip].
+func searchReorderTestSnapshot(annots map[string]model.Annotation) state.Snapshot {
+	return state.Build(searchReorderTestProjects(reorderTestNow), nil, nil, annots, reorderTestNow)
+}
+
+// TestApplySnapshotResyncsAConfirmedSearchAcrossAReorder is Fix 2 of the
+// final-review fix wave's own brief: a confirmed search's Matches/Current
+// freeze indexes into whatever SearchRows() returned at Enter.
+// applyFeedSnapshot's own modal skip protects an in-progress search (the
+// prompt is still open, which counts as a modal) but not a confirmed one —
+// confirming clears the modal, so every tick after that point runs
+// applySnapshot normally, and a reorder leaves n/N (Search.Row() ->
+// Matches[Current]) jumping to whatever row now sits at the stale index, an
+// arbitrary, likely unrelated row, with the footer's own (X of N) frozen at
+// the confirm-time value.
+func TestApplySnapshotResyncsAConfirmedSearchAcrossAReorder(t *testing.T) {
+	before := searchReorderTestSnapshot(nil)
+	d, app := wireTestDashboard(t, before, 80, 50)
+
+	press(app, d, '/')
+	typeInto(app, d, "keep")
+	pressNamed(app, d, tcell.KeyEnter, tcell.ModNone)
+
+	if !d.attention.SearchConfirmed() {
+		t.Fatal("fixture assumption broken: search on \"keep\" did not confirm")
+	}
+	if got := d.attention.search.Matches; len(got) != 2 {
+		t.Fatalf("fixture assumption broken: search on \"keep\" matched %v, want 2 rows (keep-a, keep-b)", got)
+	}
+	if got := d.attention.Selected(); got != "proj/keep-a" {
+		t.Fatalf("fixture assumption broken: confirmed search cursor landed on %q, want proj/keep-a (the first match)", got)
+	}
+
+	press(app, d, 'n') // second match: proj/keep-b
+	if got := d.attention.Selected(); got != "proj/keep-b" {
+		t.Fatalf("fixture assumption broken after n: Selected() = %q, want proj/keep-b", got)
+	}
+
+	// Pin proj/keep-b to the front of Attention's own order — the same
+	// reorder mechanism reorderTestSnapshot uses: [keep-a, skip, keep-b] ->
+	// [keep-b, keep-a, skip].
+	after := searchReorderTestSnapshot(map[string]model.Annotation{"proj/keep-b": {Pinned: true}})
+	d.applySnapshot(after)
+	app.ForceDraw()
+
+	if got := d.attention.Selected(); got != "proj/keep-b" {
+		t.Fatalf("cursor did not survive the reorder by row identity (Fix 1): Selected() = %q, want proj/keep-b", got)
+	}
+
+	rows := d.attention.rowsFor(d.snap)
+	matches := d.attention.search.Matches
+	if len(matches) != 2 {
+		t.Fatalf("Search.Matches after reorder = %v, want 2 entries (still keep-a and keep-b)", matches)
+	}
+	seen := map[string]bool{}
+	for _, idx := range matches {
+		if idx < 0 || idx >= len(rows) {
+			t.Fatalf("Search.Matches after reorder = %v, want indices within [0,%d) of the CURRENT rows", matches, len(rows))
+		}
+		seen[rows[idx].Path] = true
+	}
+	if !seen["proj/keep-a"] || !seen["proj/keep-b"] {
+		t.Errorf("Search.Matches after reorder = %v, resolving against current rows to %v, want them to still resolve to proj/keep-a and proj/keep-b (not stale pre-reorder indices)", matches, seen)
+	}
+
+	current := d.attention.search.Current
+	if current < 0 || current >= len(matches) {
+		t.Fatalf("Search.Current after reorder = %d, out of range for Matches %v", current, matches)
+	}
+	if got := rows[matches[current]].Path; got != "proj/keep-b" {
+		t.Errorf("Search.Current after reorder resolves to %q, want proj/keep-b (n/N must continue from the cursor's own row, not jump back to Matches[0])", got)
+	}
+
+	// resyncSearch must not fight Fix 1's own cursor placement: the cursor
+	// stays on proj/keep-b (restorePositions' own doing), not wherever
+	// Matches[0] happens to be.
+	if got := d.attention.Selected(); got != "proj/keep-b" {
+		t.Errorf("Selected() after resync = %q, want proj/keep-b — resyncSearch must not move the cursor itself", got)
+	}
+}
+
 // TestQTypesIntoTheFilterPromptInsteadOfQuitting is the test this task
 // exists to add: proof that app.go's "focused context claims first" key
 // routing really does let a text-owning context shadow a normally-global

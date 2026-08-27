@@ -634,6 +634,7 @@ type searchTarget interface {
 	clearSearching()
 	SearchConfirmed() bool
 	SearchStatusText() string
+	resyncSearch(rows []string)
 }
 
 // startSearch is "/": it only does anything when the currently focused
@@ -825,6 +826,40 @@ func (d *dashboard) applySnapshot(snap state.Snapshot) {
 	positions := d.capturePositions()
 	d.snap = snap
 	d.restorePositions(positions)
+	d.resyncSearches()
+}
+
+// resyncSearches keeps every panel's confirmed search (if any) accurate
+// after a wholesale snapshot replacement — see resyncSearch's own doc
+// comment on panel_list.go's list for why this is a separate concern from
+// cursor position.
+//
+// A cursorPanel (Attention, Projects, Sessions — see that interface's own
+// doc comment) gets rowKeys(d.snap) instead of SearchRows(): d.snap was
+// just replaced above, but SearchRows() is backed by each panel's own
+// cached row/session field, which only Render populates — and Render for
+// this new snapshot has not run yet at this point in applySnapshot; it
+// runs later, once this same Draw pass reaches setPanelContent. Calling
+// SearchRows() here would resync against the very same stale, pre-reorder
+// rows the search was already frozen against, silently defeating the
+// entire fix. rowKeys(d.snap) is the fresh row order restorePositions
+// above already used for the identical reason. Tasks (searchTarget but not
+// cursorPanel — see rowLister's own doc comment on why) keeps using
+// SearchRows(), its only row source; its own rows come from SetProject
+// (syncTasksProject, run later in the same Draw pass, not from d.snap
+// directly), so it is not exposed to this particular staleness.
+func (d *dashboard) resyncSearches() {
+	for _, ctx := range d.layout.Sides() {
+		st, ok := ctx.(searchTarget)
+		if !ok {
+			continue
+		}
+		rows := st.SearchRows()
+		if cp, ok := ctx.(cursorPanel); ok {
+			rows = cp.rowKeys(d.snap)
+		}
+		st.resyncSearch(rows)
+	}
 }
 
 // applyFeedSnapshot is what every value from d.feed's own Snapshots()
@@ -848,11 +883,17 @@ func (d *dashboard) applySnapshot(snap state.Snapshot) {
 // Enter — was chosen because it is the smaller, already-established idiom
 // (everything else that can disturb d.snap already respects this same
 // guard) and because it has the added benefit of never reordering a row out
-// from under a live search or an in-progress filter either. The cost is a
-// board that can go briefly stale while a modal is open; the next tick (or
-// the tick that was skipped) catches it up the moment the modal closes,
-// since Feed never stops producing merely because this method chose not to
-// apply one.
+// from under an in-progress search or filter either — the prompt itself is
+// a modal for as long as either is being composed. It does not protect a
+// confirmed search: confirming closes the prompt and clears the modal, so
+// every tick after that point runs applySnapshot normally, same as any
+// other panel state. That case is handled separately, by
+// applySnapshot's own resyncSearch step (panel_list.go), which keeps a
+// confirmed search's Matches/Current accurate against whatever rows the new
+// snapshot produces. The cost is a board that can go briefly stale while a
+// modal is open; the next tick (or the tick that was skipped) catches it up
+// the moment the modal closes, since Feed never stops producing merely
+// because this method chose not to apply one.
 func (d *dashboard) applyFeedSnapshot(snap state.Snapshot) {
 	if d.layout.Modal() != nil {
 		return

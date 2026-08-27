@@ -67,6 +67,31 @@ func (l *list) clearSearching() {
 // merely in-progress) search — the cyan-border and n/N gate.
 func (l *list) SearchConfirmed() bool { return l.searching && l.confirmed }
 
+// resyncSearch re-derives Matches against rows (this panel's current rows —
+// see dashboard.resyncSearches, app.go, for why that is not always literally
+// SearchRows() — after a snapshot replacement may have reordered them)
+// without moving the cursor — restorePositions has already placed it
+// correctly by row identity (see cursorPanel/rowLister); this only keeps
+// n/N and the match counter accurate from here. Current is re-aligned to
+// whichever match sits at or after the (already-restored) cursor position,
+// so n/N continues forward from where the user is rather than jumping back
+// to Matches[0]. A no-op unless a confirmed search is actually running.
+func (l *list) resyncSearch(rows []string) {
+	if !l.searching || !l.confirmed {
+		return
+	}
+	l.search = NewSearch(l.search.Term, rows)
+	for i, idx := range l.search.Matches {
+		if idx >= l.cursor {
+			l.search.Current = i
+			return
+		}
+	}
+	if n := len(l.search.Matches); n > 0 {
+		l.search.Current = n - 1
+	}
+}
+
 // SearchStatusText is the footer line while this panel's search is
 // confirmed.
 func (l *list) SearchStatusText() string { return l.search.Status() }
