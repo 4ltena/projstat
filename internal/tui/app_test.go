@@ -161,6 +161,32 @@ func TestNumberKeysMoveFocusAndHighlightTheFocusedFrame(t *testing.T) {
 	}
 }
 
+// TestZeroKeyFocusesMain covers "0", this task's own addition to
+// chromeKeys(): reachability_test.go's TestEveryDeclaredKeyIsReachable
+// already proves "0" is not a dead key (it walks chromeKeys() via
+// allBindingScopes()), but that only proves the key is *declared*
+// reachably, not that its Handler actually does what it says — this drives
+// a real keypress through d.handleKey the same way every other test in this
+// file does (see press/pressNamed above) and checks the resulting focus
+// directly off d.layout, the same source of truth
+// TestNumberKeysMoveFocusAndHighlightTheFocusedFrame already reads.
+func TestZeroKeyFocusesMain(t *testing.T) {
+	d, app, _ := newTestDashboard(t, 80, 50)
+
+	// Focus a side panel first so "0" moving focus to Main is an observable
+	// change, not a no-op against whatever newDashboard happened to start
+	// on.
+	press(app, d, '2')
+	if got := d.layout.Focused().Key(); got != d.projects.Key() {
+		t.Fatalf("test setup: Focused().Key() = %q after pressing 2, want %q", got, d.projects.Key())
+	}
+
+	press(app, d, '0')
+	if got := d.layout.Focused().Key(); got != d.main.Key() {
+		t.Errorf("after pressing 0: Focused().Key() = %q, want %q (main)", got, d.main.Key())
+	}
+}
+
 // TestTabAndBacktabCycleAndWrap covers both directions of panel cycling,
 // including the wrap at each end — Backtab, not Shift+Tab: tcell rewrites
 // Tab+ModShift into KeyBacktab and clears the shift bit, so this is the

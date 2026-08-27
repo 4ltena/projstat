@@ -52,7 +52,11 @@ func (t *Tasks) Render(s state.Snapshot, w, h int) []string {
 	if len(t.tasks) == 0 {
 		return emptyLines("no tasks recorded", w, h)
 	}
-	return render.TaskList(t.window(t.tasks, h), w)
+	rows := t.window(t.tasks, h)
+	lines := render.TaskList(rows, w)
+	return colorizeRows(lines, t.cursor-t.top, func(i int) string {
+		return taskMarkColor(rows[i].State)
+	})
 }
 
 // Selected reflects the project Tasks is currently showing, so the main

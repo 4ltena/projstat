@@ -298,7 +298,9 @@ func newDashboard(snap state.Snapshot) *dashboard {
 
 	d.views = make(map[string]*tview.TextView, len(sides))
 	for _, ctx := range sides {
-		d.views[ctx.Key()] = newPanelView()
+		v := newPanelView()
+		v.SetDynamicColors(true)
+		d.views[ctx.Key()] = v
 	}
 	d.mainView = newPanelView()
 
@@ -504,7 +506,7 @@ type textInput interface {
 // way it enumerates GlobalKeys and every panel's Bindings(), and a later
 // help screen can too.
 func (d *dashboard) chromeKeys() BindingSet {
-	bs := make(BindingSet, 0, len(d.layout.Sides())+6)
+	bs := make(BindingSet, 0, len(d.layout.Sides())+7)
 	for i := range d.layout.Sides() {
 		n := i + 1
 		bs = append(bs, Binding{
@@ -512,6 +514,10 @@ func (d *dashboard) chromeKeys() BindingSet {
 			Handler: func() error { d.layout.FocusIndex(n); return nil },
 		})
 	}
+	bs = append(bs, Binding{
+		Keys: []string{"0"}, Description: "focus detail",
+		Handler: func() error { d.layout.FocusMain(); return nil },
+	})
 	bs = append(bs,
 		Binding{Keys: []string{"Tab"}, Description: "next panel", Handler: func() error { d.layout.Next(); return nil }},
 		Binding{Keys: []string{"Backtab"}, Description: "prev panel", Handler: func() error { d.layout.Prev(); return nil }},

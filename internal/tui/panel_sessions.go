@@ -29,7 +29,11 @@ func (p *Sessions) Render(s state.Snapshot, w, h int) []string {
 	if len(p.sessions) == 0 {
 		return emptyLines("no live sessions", w, h)
 	}
-	return render.SessionList(p.window(p.sessions, h), s.TakenAt, w)
+	rows := p.window(p.sessions, h)
+	lines := render.SessionList(rows, s.TakenAt, w)
+	return colorizeRows(lines, p.cursor-p.top, func(i int) string {
+		return sessionMarkColor(rows[i].Status)
+	})
 }
 
 // Selected reflects a session's CWD rather than a project path: Sessions

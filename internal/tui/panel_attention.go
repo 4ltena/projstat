@@ -39,7 +39,11 @@ func (a *Attention) Render(s state.Snapshot, w, h int) []string {
 	if len(a.rows) == 0 {
 		return emptyLines("nothing needs attention", w, h)
 	}
-	return render.ProjectList(a.window(a.rows, h), w)
+	rows := a.window(a.rows, h)
+	lines := render.ProjectList(rows, w)
+	return colorizeRows(lines, a.cursor-a.top, func(i int) string {
+		return healthColor(rows[i].Health.Level)
+	})
 }
 
 // rowsFor is what Render sorts and windows, exposed on its own so

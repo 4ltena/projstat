@@ -38,7 +38,11 @@ func (p *Projects) Render(s state.Snapshot, w, h int) []string {
 	if len(p.rows) == 0 {
 		return emptyLines("no projects", w, h)
 	}
-	return render.ProjectList(p.window(p.rows, h), w)
+	rows := p.window(p.rows, h)
+	lines := render.ProjectList(rows, w)
+	return colorizeRows(lines, p.cursor-p.top, func(i int) string {
+		return healthColor(rows[i].Health.Level)
+	})
 }
 
 // rowsFor is what Render filters and windows, exposed on its own so
