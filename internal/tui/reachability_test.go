@@ -155,6 +155,14 @@ func declaredKeyOwners(t *testing.T) map[string]string {
 	// reached through allBindingScopes.
 	collect("prompt.Bindings()", newPrompt("", nil, nil, nil).Bindings())
 	collect("palette.Bindings()", newPalette(nil, nil, func() {}).Bindings())
+	// helpScreen and confirmModal are the same situation one layer up as
+	// prompt/palette: both are ordinary Contexts driven entirely through
+	// Bindings() (see modal.go's own doc comment on confirmModal), but
+	// neither is reachable through allBindingScopes() — they only exist
+	// once "?" or a confirmable action opens one — so each is constructed
+	// directly here too, the same way prompt/palette are just above.
+	collect("helpScreen.Bindings()", newHelpScreen(func() {}, func(int) {}).Bindings())
+	collect("confirmModal.Bindings()", (&confirmModal{}).Bindings())
 
 	return owners
 }

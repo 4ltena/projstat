@@ -33,10 +33,18 @@ func NeedsConfirmation(action string) bool { return !unconfirmed[action] }
 // handleKey's own "the focused context claims first" routing (app.go), not
 // a raw tview.Modal taking its own native focus outside that routing. A raw
 // tview.Modal would be invisible to reachability_test.go's own walk of every
-// declared key (it declares none) and to the command palette's own
-// allBindingScopes() walk, and its own internal Enter/Esc handling would
-// race Layout's separate idea of what has focus — the exact class of gap
-// this package's own architecture exists to close everywhere else.
+// declared key (it declares none) and its own internal Enter/Esc handling
+// would race Layout's separate idea of what has focus — the exact class of
+// gap this package's own architecture exists to close everywhere else.
+//
+// confirmModal is covered by that walk through declaredKeyOwners' own
+// direct collect("confirmModal.Bindings()", ...) call — the same way the
+// search/filter prompt is (see reachability_test.go's own comment on why
+// prompt is collected directly rather than through allBindingScopes), not
+// through allBindingScopes()/the command palette's own walk: Enter/Esc
+// confirming or canceling an overlay are not meaningful palette entries,
+// the same reasoning allBindingScopes' own doc comment already gives for
+// excluding the prompt.
 type confirmModal struct {
 	title    string
 	question string
