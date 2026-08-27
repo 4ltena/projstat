@@ -11,10 +11,8 @@ import (
 	"github.com/4ltena/projstat/internal/board"
 	"github.com/4ltena/projstat/internal/classify"
 	"github.com/4ltena/projstat/internal/config"
-	"github.com/4ltena/projstat/internal/eventstore"
 	"github.com/4ltena/projstat/internal/health"
 	"github.com/4ltena/projstat/internal/model"
-	"github.com/4ltena/projstat/internal/paths"
 	"github.com/4ltena/projstat/internal/session"
 	"github.com/4ltena/projstat/internal/tui/state"
 )
@@ -146,9 +144,9 @@ func runHealth(args []string, stdout, stderr io.Writer) int {
 
 	now := time.Now().Unix()
 	projects := board.Build(cfg, root, now)
-	live, sessionsByPath := sessionsByProject(root, cfg.Projects, now)
+	derivedSessions, sessionsByPath := board.SessionsByProject(root, cfg.Projects, now)
 
-	report := buildHealthReport(projects, sessionsByPath, live, now, *all)
+	report := buildHealthReport(projects, sessionsByPath, len(derivedSessions), now, *all)
 
 	if *asJSON {
 		enc := json.NewEncoder(stdout)
@@ -162,39 +160,6 @@ func runHealth(args []string, stdout, stderr io.Writer) int {
 
 	renderHealth(stdout, report)
 	return 0
-}
-
-// sessionsByProject reads the event log, derives every live session, and
-// groups them by the project each one resolves to. This is the one place
-// that does that resolution — via config.ResolveProject, which walks
-// worktrees and resolves symlinks — because internal/tui/state deliberately
-// has no opinion about it (see state.Build's doc comment). Every failure
-// here is non-fatal — no state home, no event log directory, an unreadable
-// segment — they all yield an empty result rather than an error, so the
-// health report still renders. On a machine with no event log yet, live is
-// legitimately 0; that is the expected value, not a sign anything broke.
-func sessionsByProject(root string, projects []config.Project, now int64) (live int, byPath map[string][]session.Session) {
-	byPath = map[string][]session.Session{}
-
-	home, err := paths.StateHome()
-	if err != nil {
-		return 0, byPath
-	}
-	evs, _, err := eventstore.ReadAll(paths.EventsDir(home))
-	if err != nil {
-		return 0, byPath
-	}
-
-	derived := session.Derive(evs, now)
-	live = len(derived)
-	for _, s := range derived {
-		pc, ok := config.ResolveProject(s.CWD, root, projects)
-		if !ok {
-			continue
-		}
-		byPath[pc.Path] = append(byPath[pc.Path], s)
-	}
-	return live, byPath
 }
 
 // buildHealthReport is the pure core: given the board and the sessions

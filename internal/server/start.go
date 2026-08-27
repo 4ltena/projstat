@@ -4,18 +4,23 @@ import (
 	"context"
 	"time"
 
+	"github.com/4ltena/projstat/internal/board"
 	"github.com/4ltena/projstat/internal/eventstore"
 )
 
 // Start runs the two loops: a cheap stat tick and a slow full sweep. It returns
 // once ctx is done.
 func (s *Server) Start(ctx context.Context) {
-	s.cache.Refresh(s.cfg, s.root, time.Now().Unix(), true, 8) // prime
+	s.cache.Refresh(s.cfg, s.root, time.Now().Unix(), true, board.SlowWorkers) // prime
 	s.publish()
 
-	fast := time.NewTicker(time.Second)
-	slow := time.NewTicker(30 * time.Second)
-	events := time.NewTicker(time.Second)
+	// These periods are shared with the TUI's own local feed
+	// (internal/tui/feed.go) via internal/board's own constants, so a board
+	// scans on the same cadence whether it is served over HTTP or watched
+	// directly from a terminal.
+	fast := time.NewTicker(board.FastTick)
+	slow := time.NewTicker(board.SlowTick)
+	events := time.NewTicker(board.EventsTick)
 	prune := time.NewTicker(time.Hour)
 	// The reaper and the transcript index share the 5s tick: neither belongs on
 	// the 1s tick, which exists to stat fingerprints and must stay cheap.
@@ -31,11 +36,11 @@ func (s *Server) Start(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-fast.C:
-			if n := s.cache.Refresh(s.cfg, s.root, time.Now().Unix(), false, 4); n > 0 {
+			if n := s.cache.Refresh(s.cfg, s.root, time.Now().Unix(), false, board.FastWorkers); n > 0 {
 				s.publish()
 			}
 		case <-slow.C:
-			if n := s.cache.Refresh(s.cfg, s.root, time.Now().Unix(), true, 8); n > 0 {
+			if n := s.cache.Refresh(s.cfg, s.root, time.Now().Unix(), true, board.SlowWorkers); n > 0 {
 				s.publish()
 			}
 		case <-events.C:
